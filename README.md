@@ -14,7 +14,7 @@ OpenBlock is a .NET voxel sandbox prototype using Silk.NET, SDL windowing, and V
 - Includes a console map mode for checking seeds and chunks
 
 The camera starts at the same overview angle as the first scene. The loaded area is currently a fixed 3 × 3 chunk region, so flying beyond it reveals the sky.
-World edits are saved when the window closes. Each seed has its own save file under `bin/Debug/cseed` or `bin/Release/cseed` beside the active build configuration.
+World edits are saved when the window closes. Each seed has its own save file under `bin/Debug/net10.0/cseed` or `bin/Release/net10.0/cseed` beside the active build configuration.
 
 ## Camera controls
 
@@ -39,6 +39,21 @@ Install the .NET 10 SDK and a Vulkan-capable graphics driver. From this director
 ```powershell
 dotnet run
 ```
+
+Build and run the optimized Release configuration with:
+
+```powershell
+dotnet build OpenBlock.csproj -c Release
+dotnet run --project OpenBlock.csproj -c Release
+```
+
+To create a self-contained Windows x64 release folder with .NET and package dependencies bundled into one executable, run:
+
+```powershell
+dotnet publish OpenBlock.csproj -p:PublishProfile=Windows-x64
+```
+
+The published app is placed in `bin/Release/net10.0/publish/win-x64`. Keep the `Graphics/Shaders` folder beside `OpenBlock.exe`.
 
 The window closes when you close it. Choose a seed with:
 

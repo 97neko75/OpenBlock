@@ -73,22 +73,8 @@ public static class WorldSaveStore
 
     public static string GetSavePath(long seed)
     {
-        string outputDirectory = AppContext.BaseDirectory;
-        DirectoryInfo? current = new(outputDirectory);
-        while (current is not null)
-        {
-            if (string.Equals(current.Name, "Debug", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(current.Name, "Release", StringComparison.OrdinalIgnoreCase))
-            {
-                outputDirectory = current.FullName;
-                break;
-            }
-
-            current = current.Parent;
-        }
-
         string filename = $"world-{seed.ToString(CultureInfo.InvariantCulture)}.json";
-        return Path.Combine(outputDirectory, "cseed", filename);
+        return Path.Combine(AppContext.BaseDirectory, "cseed", filename);
     }
 
     private sealed class WorldSaveDocument
