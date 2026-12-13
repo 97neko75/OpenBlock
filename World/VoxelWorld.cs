@@ -6,12 +6,25 @@ public sealed class VoxelWorld
     private readonly Dictionary<ChunkPosition, VoxelChunk> _chunks = new();
     private readonly Dictionary<BlockPosition, BlockType> _blockChanges = new();
 
-    public VoxelWorld(long seed)
+    public VoxelWorld(
+        long seed,
+        int generationVersion = TerrainGenerator.CurrentVersion,
+        PlayerInventory? inventory = null)
     {
+        if (generationVersion is < 1 or > TerrainGenerator.CurrentVersion)
+        {
+            throw new ArgumentOutOfRangeException(nameof(generationVersion));
+        }
+
         Seed = seed;
+        GenerationVersion = generationVersion;
+        Inventory = inventory ?? new PlayerInventory();
     }
 
     public long Seed { get; }
+    public int GenerationVersion { get; }
+    public PlayerInventory Inventory { get; }
+    public PlayerView? View { get; internal set; }
     public int LoadedChunkCount => _chunks.Count;
     public IReadOnlyList<BlockChange> BlockChanges => _blockChanges
         .Select(pair => new BlockChange(pair.Key.X, pair.Key.Y, pair.Key.Z, pair.Value))
@@ -27,9 +40,35 @@ public sealed class VoxelWorld
             return chunk;
         }
 
-        chunk = TerrainGenerator.GenerateChunk(position, Seed);
+        chunk = TerrainGenerator.GenerateChunk(position, Seed, GenerationVersion);
+        foreach ((BlockPosition blockPosition, BlockType block) in _blockChanges)
+        {
+            if (ChunkPosition.FromWorld(blockPosition.X, blockPosition.Z) == position)
+            {
+                chunk.SetBlock(
+                    ChunkPosition.LocalCoordinate(blockPosition.X),
+                    blockPosition.Y,
+                    ChunkPosition.LocalCoordinate(blockPosition.Z),
+                    block);
+            }
+        }
+
         _chunks.Add(position, chunk);
         return chunk;
+    }
+
+    public int UnloadChunksOutside(ChunkPosition center, int radius)
+    {
+        ChunkPosition[] toUnload = _chunks.Keys
+            .Where(position => Math.Abs(position.X - center.X) > radius || Math.Abs(position.Z - center.Z) > radius)
+            .ToArray();
+
+        foreach (ChunkPosition position in toUnload)
+        {
+            _chunks.Remove(position);
+        }
+
+        return toUnload.Length;
     }
 
     public BlockType GetBlock(int worldX, int y, int worldZ)
@@ -64,7 +103,7 @@ public sealed class VoxelWorld
 
         chunk.SetBlock(localX, y, localZ, type);
         var position = new BlockPosition(worldX, y, worldZ);
-        if (type == TerrainGenerator.GetBaseBlock(worldX, y, worldZ, Seed))
+        if (type == TerrainGenerator.GetBaseBlock(worldX, y, worldZ, Seed, GenerationVersion))
         {
             _blockChanges.Remove(position);
         }
@@ -94,3 +133,5 @@ public sealed class VoxelWorld
 public readonly record struct BlockChange(int X, int Y, int Z, BlockType Block);
 
 internal readonly record struct BlockPosition(int X, int Y, int Z);
+
+public readonly record struct PlayerView(float X, float Y, float Z, float Yaw, float Pitch, bool Flying);

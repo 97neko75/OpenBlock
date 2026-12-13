@@ -32,8 +32,12 @@ public static class OpenBlockGame
             throw new NotSupportedException("OpenBlock needs a keyboard and mouse for camera controls.");
         }
 
-        Console.WriteLine("Controls: WASD move, mouse look, Space/Ctrl rise or descend, Shift moves faster.");
-        Console.WriteLine("Blocks: aim at a block, left click to break, right click to place; 1-4 selects Grass, Dirt, Stone, Water.");
+        Console.WriteLine("Controls: WASD move, mouse look, F toggles Fly/Walk. Fly: Space/Ctrl rise or descend; Walk: Space jumps/swims.");
+        Console.WriteLine("Shift moves faster. Walking mode has gravity and block collision.");
+        Console.WriteLine("Blocks: left click breaks and collects; right click places from your stack. Hold to repeat. Wheel or 1-9, 0, -, = selects a stack.");
+        Console.WriteLine("F1 toggles HUD. E opens the workshop. Choose with arrows or 1-4. Enter makes one batch, Shift+Enter makes all.");
+        Console.WriteLine("Middle click selects the targeted material. F5 saves. Changes autosave every 30 seconds.");
+        Console.WriteLine("Each stack holds up to 64 blocks. New worlds start with a small supply; the hotbar shows current counts.");
         Console.WriteLine("Press Esc to release the mouse; click the window to capture it again.");
 
         using var renderer = new VulkanVoxelRenderer(window, world, input.Keyboards[0], input.Mice[0]);

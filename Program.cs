@@ -109,7 +109,7 @@ internal static class Program
             Console.WriteLine();
         }
 
-        Console.WriteLine("Legend: grass = green, stone = gray, water = ~, bedrock = #");
+        Console.WriteLine("Legend: grass = g, leaves = t, dirt = d, log = l, sand = a, snow = *, stone = s, water = ~, bedrock = #, boards = b, slate = r, adobe = c, mosaic = m");
     }
 
     private static bool TryReadInt32(string[] args, string option, int fallback, out int value)

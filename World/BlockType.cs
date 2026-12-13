@@ -7,7 +7,15 @@ public enum BlockType : byte
     Dirt,
     Stone,
     Bedrock,
-    Water
+    Water,
+    Sand,
+    Log,
+    Leaves,
+    Snow,
+    Boards,
+    Slate,
+    Adobe,
+    Mosaic
 }
 
 public readonly record struct BlockMaterial(
@@ -20,14 +28,25 @@ public readonly record struct BlockMaterial(
 
 public static class BlockCatalog
 {
+    // The low four bits identify the material, bit four marks the upper face.
+    public static float Surface(BlockType type, bool top) => (int)type + (top ? 16 : 0);
+
     public static BlockMaterial Get(BlockType type) => type switch
     {
         BlockType.Air => new("Air", ' ', 0f, 0f, 0f, false),
-        BlockType.Grass => new("Grass", 'g', 0.30f, 0.72f, 0.24f, true),
-        BlockType.Dirt => new("Dirt", 'd', 0.48f, 0.31f, 0.16f, true),
+        BlockType.Grass => new("Grass", 'g', 0.49f, 0.74f, 0.34f, true),
+        BlockType.Dirt => new("Dirt", 'd', 0.56f, 0.37f, 0.25f, true),
         BlockType.Stone => new("Stone", 's', 0.51f, 0.53f, 0.56f, true),
         BlockType.Bedrock => new("Bedrock", '#', 0.25f, 0.27f, 0.30f, true),
-        BlockType.Water => new("Water", '~', 0.18f, 0.43f, 0.82f, false),
+        BlockType.Water => new("Water", '~', 0.16f, 0.61f, 0.77f, false),
+        BlockType.Sand => new("Sand", 'a', 0.83f, 0.75f, 0.50f, true),
+        BlockType.Log => new("Log", 'l', 0.49f, 0.31f, 0.20f, true),
+        BlockType.Leaves => new("Leaves", 't', 0.20f, 0.55f, 0.33f, true),
+        BlockType.Snow => new("Snow", '*', 0.88f, 0.93f, 1.00f, true),
+        BlockType.Boards => new("Boards", 'b', .90f, .60f, .29f, true),
+        BlockType.Slate => new("Slate", 'r', .32f, .42f, .54f, true),
+        BlockType.Adobe => new("Adobe", 'c', .85f, .41f, .27f, true),
+        BlockType.Mosaic => new("Mosaic", 'm', .16f, .77f, .71f, true),
         _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Unknown block type.")
     };
 
@@ -35,7 +54,9 @@ public static class BlockCatalog
     {
         System.Numerics.Vector3 color = type switch
         {
-            BlockType.Grass when !topFace => new(0.44f, 0.34f, 0.18f),
+            BlockType.Grass when !topFace => new(0.57f, 0.40f, 0.26f),
+            BlockType.Log when topFace => new(0.68f, 0.48f, 0.26f),
+            BlockType.Sand when !topFace => new(0.70f, 0.61f, 0.39f),
             _ => new(Get(type).Red, Get(type).Green, Get(type).Blue)
         };
 
