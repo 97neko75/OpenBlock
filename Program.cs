@@ -98,7 +98,7 @@ internal static class Program
         int originX = position.X * VoxelChunk.Size;
         int originZ = position.Z * VoxelChunk.Size;
 
-        for (int z = VoxelChunk.Size - 1; z >= 0; z--)
+        for (int z = 0; z < VoxelChunk.Size; z++)
         {
             for (int x = 0; x < VoxelChunk.Size; x++)
             {
@@ -109,7 +109,7 @@ internal static class Program
             Console.WriteLine();
         }
 
-        Console.WriteLine("Legend: grass = g, leaves = t, dirt = d, log = l, sand = a, snow = *, stone = s, water = ~, bedrock = #, boards = b, slate = r, adobe = c, mosaic = m");
+        Console.WriteLine("Legend: grass = g, leaves = t, dirt = d, log = l, sand = a, snow = *, stone = s, water = ~, bedrock = #, boards = b, slate = r, adobe = c, mosaic = m, lumen = v, lantern = o, crate = k, nursery = n");
     }
 
     private static bool TryReadInt32(string[] args, string option, int fallback, out int value)

@@ -27,6 +27,8 @@ public static class ChunkMesher
         int visibleRadius = 0)
     {
         VoxelChunk chunk = world.GetChunk(position);
+        using var lighting = new ChunkLighting();
+        lighting.Bake(world, position);
         var vertices = new List<VoxelVertex>();
         var indices = new List<uint>();
         int originX = position.X * VoxelChunk.Size;
@@ -53,21 +55,24 @@ public static class ChunkMesher
                             continue;
                         }
 
-                        int neighborX = worldX + face.Dx;
-                        int neighborZ = worldZ + face.Dz;
-                        bool neighborVisible = visibleCenter is null || IsWithinVisibleArea(
-                            ChunkPosition.FromWorld(neighborX, neighborZ),
-                            visibleCenter.Value,
-                            visibleRadius);
-                        BlockType neighbor = neighborVisible
-                            ? world.GetBlock(neighborX, y + face.Dy, neighborZ)
-                            : BlockType.Air;
+                        int nx = x + face.Dx, nz = z + face.Dz;
+                        BlockType neighbor;
+                        if ((uint)nx < VoxelChunk.Size && (uint)nz < VoxelChunk.Size)
+                            neighbor = chunk.GetBlock(nx, y + face.Dy, nz);
+                        else
+                        {
+                            var adjacent = ChunkPosition.FromWorld(originX + nx, originZ + nz);
+                            neighbor = visibleCenter is { } center && !IsWithinVisibleArea(adjacent, center, visibleRadius)
+                                ? BlockType.Air
+                                : world.GetBlock(originX + nx, y + face.Dy, originZ + nz);
+                        }
                         if (!IsFaceVisible(block, neighbor))
                         {
                             continue;
                         }
 
-                        AddFace(vertices, indices, block, x, y, z, face, world, worldX, worldZ);
+                        Vector2 light = lighting.Sample(nx, y + face.Dy, nz);
+                        AddFace(vertices, indices, block, x, y, z, face, world, worldX, worldZ, light);
                     }
                 }
             }
@@ -101,7 +106,7 @@ public static class ChunkMesher
         int x,
         int y,
         int z,
-        Face face, VoxelWorld world, int worldX, int worldZ)
+        Face face, VoxelWorld world, int worldX, int worldZ, Vector2 light)
     {
         uint firstVertex = (uint)vertices.Count;
         bool topFace = face.Dy > 0;
@@ -125,7 +130,7 @@ public static class ChunkMesher
             levels[i] = level;
             Vector3 shaded = color * (1 - level * .105f);
             vertices.Add(new VoxelVertex(corner + new Vector3(x, y, z), shaded,
-                BlockCatalog.Surface(block, topFace)));
+                BlockCatalog.Surface(block, topFace), light));
         }
 
         // Prefer the brighter diagonal to keep shadows close to corners.

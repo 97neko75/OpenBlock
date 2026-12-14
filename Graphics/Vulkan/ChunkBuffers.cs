@@ -29,7 +29,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         for (int i = 0; i < vertices.Length; i++)
         {
             VoxelVertex vertex = mesh.Vertices[mesh.Indices[i]];
-            vertices[i] = new GpuVertex(origin + vertex.Position, vertex.Color, vertex.Surface);
+            vertices[i] = new GpuVertex(origin + vertex.Position, vertex.Color, vertex.Surface, vertex.Light);
         }
 
         var next = new ChunkBuffer { Count = (uint)vertices.Length, Edges = edges };
@@ -46,23 +46,27 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         _meshes.Add(position, next);
     }
 
-    private void RefreshBlock(int x, int z)
+    private void RefreshBlock(int x, int z, HashSet<ChunkPosition>? refreshed = null)
     {
         var center = ChunkPosition.FromWorld(x, z);
         void Neighbor(int dx, int dz)
         {
             var position = new ChunkPosition(center.X + dx, center.Z + dz);
-            if (_meshes.TryGetValue(position, out var mesh)) ReplaceMesh(position, mesh.Edges);
+            if ((refreshed == null || refreshed.Add(position)) && _meshes.TryGetValue(position, out var mesh))
+                ReplaceMesh(position, mesh.Edges);
         }
         Neighbor(0, 0);
         int localX = ChunkPosition.LocalCoordinate(x);
         int localZ = ChunkPosition.LocalCoordinate(z);
-        int dx = localX == 0 ? -1 : localX == VoxelChunk.Size - 1 ? 1 : 0;
-        int dz = localZ == 0 ? -1 : localZ == VoxelChunk.Size - 1 ? 1 : 0;
+        // A changed opening can redirect skylight down an entire shaft.
+        const int reach = ChunkLighting.Radius;
+        int dx = localX < reach ? -1 : localX >= VoxelChunk.Size - reach ? 1 : 0;
+        int dz = localZ < reach ? -1 : localZ >= VoxelChunk.Size - reach ? 1 : 0;
         if (dx != 0) Neighbor(dx, 0);
         if (dz != 0) Neighbor(0, dz);
-        // Corner occlusion also depends on the diagonally adjacent chunk.
-        if (dx != 0 && dz != 0) Neighbor(dx, dz);
+        int distanceX = Math.Min(localX + 1, VoxelChunk.Size - localX);
+        int distanceZ = Math.Min(localZ + 1, VoxelChunk.Size - localZ);
+        if (dx != 0 && dz != 0 && distanceX + distanceZ <= reach) Neighbor(dx, dz);
     }
 
     private void StreamMeshes()

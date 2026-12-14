@@ -14,7 +14,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         Muted = Rgb(0xa7bfca), Steel = Rgb(0x243b4c), Active = Rgb(0x165047);
 
     // Each column stores seven pixels, starting at the top.
-    private const string Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-=/[]";
+    private const string Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-=/[]:";
     private static readonly byte[][] Font =
     [
         [62,81,73,69,62],[0,66,127,64,0],[98,81,73,73,70],[34,65,73,73,54],
@@ -27,190 +27,223 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         [62,65,81,33,94],[127,9,25,41,70],[38,73,73,73,50],[1,1,127,1,1],
         [63,64,64,64,63],[31,32,64,32,31],[63,64,56,64,63],[99,20,8,20,99],
         [3,4,120,4,3],[97,81,73,69,67],[8,8,62,8,8],[8,8,8,8,8],
-        [20,20,20,20,20],[96,16,8,4,3],[0,127,65,65,0],[0,65,65,127,0]
+        [20,20,20,20,20],[96,16,8,4,3],[0,127,65,65,0],[0,65,65,127,0],
+        [0,0,36,0,0]
     ];
 
     private readonly record struct Region(int X, int Y, int W, int H)
     {
         public bool Contains(Vector2 p) => p.X >= X && p.X < X + W && p.Y >= Y && p.Y < Y + H;
     }
-    private static Region Row(int i) => new(247, 192 + i * 82, 269, 74);
-    private static readonly Region Make = new(553, 460, 215, 48),
-        MakeAll = new(780, 460, 250, 48), Close = new(965, 114, 65, 34);
     private bool _hideHud;
-    private int _hover = -1;
-    private int Hit(Vector2 point)
+
+    private void BuildHud()
     {
-        var size = _window.Size;
-        if (size.X <= 0 || size.Y <= 0) return -1;
-        point *= new Vector2(1280f / size.X, 720f / size.Y);
-        for (int i = 0; i < Recipe.Book.Count; i++)
-            if (Row(i).Contains(point)) return i;
-        return Make.Contains(point) ? 10 : MakeAll.Contains(point) ? 11 : Close.Contains(point) ? 12 : -1;
+        _overlayVertices.Clear();
+        if (_survey != null) DrawSurvey();
+        else if (_packOpen) DrawBackpack();
+        else if (!_hideHud) DrawGameHud();
+        if (_overlayVertices.Count > HudCapacity) throw new InvalidOperationException("HUD too large.");
     }
 
-    private OverlayVertex[] BuildHud()
+    private void Quad(Vector2 a, Vector2 b, Vector2 c, Vector2 d, Vector3 color, float opacity, float surface = 0)
     {
-        if (_hideHud && !_workshop) return [];
-        var data = new List<OverlayVertex>(_workshop ? 24576 : 6144);
-        PlayerInventory bag = _world.Inventory;
-
-        void Quad(Vector2 a, Vector2 b, Vector2 c, Vector2 d, Vector3 color, float opacity, float surface = 0)
+        OverlayVertex Point(Vector2 p, float u, float v) =>
+            new(new Vector2(p.X / 640f - 1, p.Y / 360f - 1), color, new(u,v,surface,opacity));
+        var first = Point(a,0,1);
+        var third = Point(c,1,0);
+        _overlayVertices.Add(first); _overlayVertices.Add(Point(b,1,1)); _overlayVertices.Add(third);
+        _overlayVertices.Add(first); _overlayVertices.Add(third); _overlayVertices.Add(Point(d,0,0));
+    }
+    private void Box(int x, int y, int w, int h, Vector3 color, float alpha = 1)
+    {
+        if (w > 0 && h > 0) Quad(new(x,y), new(x+w,y), new(x+w,y+h), new(x,y+h), color, alpha);
+    }
+    private void Tile(Region r, Vector3 color, float alpha = 1, int bevel = 6)
+    {
+        int x = r.X, y = r.Y, w = r.W, h = r.H;
+        Box(x+bevel,y,w-2*bevel,h,color,alpha);
+        Quad(new(x,y+bevel),new(x+bevel,y),new(x+bevel,y+h),new(x,y+h-bevel),color,alpha);
+        Quad(new(x+w-bevel,y),new(x+w,y+bevel),new(x+w,y+h-bevel),new(x+w-bevel,y+h),color,alpha);
+    }
+    private void Label(string text, int x, int y, Vector3 tint, int scale = 2)
+    {
+        foreach (char letter in text.ToUpperInvariant())
         {
-            OverlayVertex Point(Vector2 p, float u, float v) =>
-                new(new Vector2(p.X / 640f - 1, p.Y / 360f - 1), color, new(u,v,surface,opacity));
-            var first = Point(a,0,1);
-            var third = Point(c,1,0);
-            data.Add(first); data.Add(Point(b,1,1)); data.Add(third);
-            data.Add(first); data.Add(third); data.Add(Point(d,0,0));
-        }
-        void Box(int x, int y, int w, int h, Vector3 color, float alpha = 1)
-        {
-            if (w > 0 && h > 0) Quad(new(x,y), new(x+w,y), new(x+w,y+h), new(x,y+h), color, alpha);
-        }
-        void Tile(Region r, Vector3 color, float alpha = 1, int bevel = 6)
-        {
-            int x = r.X, y = r.Y, w = r.W, h = r.H;
-            Box(x+bevel,y,w-2*bevel,h,color,alpha);
-            Quad(new(x,y+bevel),new(x+bevel,y),new(x+bevel,y+h),new(x,y+h-bevel),color,alpha);
-            Quad(new(x+w-bevel,y),new(x+w,y+bevel),new(x+w,y+h-bevel),new(x+w-bevel,y+h),color,alpha);
-        }
-        void Label(string text, int x, int y, Vector3 tint, int scale = 2)
-        {
-            foreach (char letter in text.ToUpperInvariant())
+            int index = Alphabet.IndexOf(letter);
+            if (index >= 0)
             {
-                int index = Alphabet.IndexOf(letter);
-                if (index >= 0)
+                for (int col = 0; col < 5; col++)
                 {
-                    for (int col = 0; col < 5; col++)
+                    int mask = Font[index][col];
+                    for (int row = 0; row < 7;)
                     {
-                        int mask = Font[index][col];
-                        for (int row = 0; row < 7;)
-                        {
-                            if ((mask & (1 << row)) == 0) { row++; continue; }
-                            int begin = row++;
-                            while (row < 7 && (mask & (1 << row)) != 0) row++;
-                            Box(x+col*scale,y+begin*scale,scale,(row-begin)*scale,tint);
-                        }
+                        if ((mask & (1 << row)) == 0) { row++; continue; }
+                        int begin = row++;
+                        while (row < 7 && (mask & (1 << row)) != 0) row++;
+                        Box(x+col*scale,y+begin*scale,scale,(row-begin)*scale,tint);
                     }
                 }
-                x += scale*6;
+            }
+            x += scale*6;
+        }
+    }
+    private void Cube(BlockType block, int x, int y, int r, float alpha = 1)
+    {
+        Vector2 mid = new(x,y);
+        Vector2 a = new(-r,-r*.5f), b = new(r,-r*.5f), down = new(0,r);
+        float side = BlockCatalog.Surface(block,false);
+        Quad(mid+a+b,mid+b,mid,mid+a,BlockCatalog.ColorFor(block,true,1),alpha,BlockCatalog.Surface(block,true));
+        Quad(mid+a,mid,mid+down,mid+a+down,BlockCatalog.ColorFor(block,false,.91f),alpha,side);
+        Quad(mid,mid+b,mid+b+down,mid+down,BlockCatalog.ColorFor(block,false,.69f),alpha,side);
+    }
+    private void Button(Region rect, int id, string title, bool enabled)
+    {
+        bool hot = id == _hover;
+        Vector3 fill = !enabled ? Steel : hot ? Paper : id == MakeId ? Mint : Active;
+        Tile(rect,fill);
+        Label(title,rect.X+(rect.W-title.Length*12)/2,rect.Y+(rect.H-14)/2,
+            !enabled ? Muted : hot || id == MakeId ? Deep : Mint);
+    }
+
+    private void DrawSurvey()
+    {
+        if (_survey == null) return;
+        Box(0,0,1280,720,Deep,.64f);
+        Tile(new(163,72,954,584),Deep,.5f,18);
+        Tile(new(163,64,954,584),Ink,1,18);
+        Box(184,96,528,528,Steel);
+        for (int z=0; z<MapWidth; z++)
+        for (int x=0; x<MapWidth; x++)
+        {
+            Box(Chart.X+x*CellPixels,Chart.Y+z*CellPixels,
+                CellPixels,CellPixels,_survey[x,z].Color);
+        }
+        void Marker(BlockPosition? mark, Vector3 color, string name, int y)
+        {
+            Tile(new(744,y,14,14),color,1,4);
+            Label(name,770,y,color);
+            if (mark is not { } p)
+            {
+                Label("-",770,y+24,Muted);
+                return;
+            }
+            int dx=p.X-_mapX, dz=p.Z-_mapZ;
+            int x=Chart.X+CellPixels/2+Math.Clamp(dx,0,MapWidth-1)*CellPixels;
+            int z=Chart.Y+CellPixels/2+Math.Clamp(dz,0,MapWidth-1)*CellPixels;
+            bool off=(uint)dx>=MapWidth || (uint)dz>=MapWidth;
+            Tile(new(x-9,z-9,18,18),Deep,1,6);
+            Tile(new(x-6,z-6,12,12),color,1,4);
+            if (off) Box(x-3,z-3,6,6,Deep);
+            Label($"{p.X} / {p.Y} / {p.Z}",770,y+24,Paper);
+        }
+        foreach (var pair in _world.Crates)
+        {
+            int dx=pair.Key.X-_mapX, dz=pair.Key.Z-_mapZ;
+            if ((uint)dx>=MapWidth || (uint)dz>=MapWidth || !pair.Value.Any(item=>!item.IsEmpty)) continue;
+            int x=Chart.X+dx*CellPixels, z=Chart.Y+dz*CellPixels;
+            Box(x-2,z-2,12,12,Deep);
+            Box(x,z,8,8,Amber);
+            Box(x+2,z+2,4,4,Deep);
+        }
+        Label("FIELD MAP",744,106,Paper,3);
+        Label("65 X 65    NORTH UP",744,145,Muted);
+        Box(744,178,336,1,Steel);
+        Marker(new((int)MathF.Floor(_cameraPosition.X),(int)MathF.Floor(_cameraPosition.Y),
+            (int)MathF.Floor(_cameraPosition.Z)),Paper,"YOU   X / Y / Z",201);
+        Marker(_world.Beacon,Amber,"HOME LIGHT",267);
+        Marker(_world.Pin,Coral,"PIN",333);
+        Marker(_echo,Mint,"ORE SIGNAL",399);
+        Vector2 center=new(Chart.X+Chart.W/2,Chart.Y+Chart.H/2);
+        Vector2 dir=new(MathF.Cos(_cameraYaw),MathF.Sin(_cameraYaw));
+        Vector2 side=new(-dir.Y,dir.X);
+        void Arrow(float r, Vector3 tint) => Quad(center+dir*r,center-dir*r*.6f+side*r*.65f,
+            center-dir*r*.3f,center-dir*r*.6f-side*r*.65f,tint,1);
+        Arrow(16,Deep);
+        Arrow(12,Paper);
+        Box(744,464,336,1,Steel);
+        Label("LEFT CLICK   SET PIN",744,488,Coral);
+        Label("RIGHT CLICK  CLEAR PIN",744,518,Paper);
+        Label("M / ESC      RETURN",744,548,Paper);
+        Label(_notice ?? "SQUARE  STORED GOODS",744,597,Muted);
+    }
+
+    private void DrawGameHud()
+    {
+        DrawBuildPreview();
+        for (int i=0; i<2; i++)
+        {
+            int r=2-i;
+            Vector3 color=i==0 ? Deep : Paper;
+            foreach (int d in new[] {-11,4})
+            {
+                Box(640+d,360-r,7,2*r,color);
+                Box(640-r,360+d,2*r,7,color);
             }
         }
-        void Cube(BlockType block, int x, int y, int r, float alpha = 1)
+        Box(639,359,2,2,Mint);
+        Tile(new(22,22,263,40),Ink,.89f);
+        Box(37,38,8,8,Mint);
+        Label(_isFlying ? "Fly" : "Walk",55,35,Paper);
+        Box(118,32,1,20,Muted,.5f);
+        Tile(new(134,29,26,26),Steel,1,4);
+        Label("E",142,35,Mint);
+        Label("Backpack",172,35,Paper);
+        Tile(new(22,69,173,32),Ink,.89f);
+        Label("M MAP   Q ORE",32,78,Muted);
+        var clock = _world.Clock;
+        string time = $"DAY {clock.DayNumber}   {clock.Minute / 60:D2}:{clock.Minute % 60:D2}";
+        int left = 1258 - time.Length * 12 - 60;
+        Tile(new(left,22,1258-left,40),Ink,.89f);
+        bool day = clock.Minute is >= 360 and < 1080;
+        Tile(new(left+14,33,18,18),day ? Amber : Mint,1,5);
+        if (!day) Tile(new(left+20,30,15,15),Ink,1,5);
+        Label(time,left+44,35,Paper);
+        string route = Route();
+        if (route.Length != 0)
         {
-            Vector2 mid = new(x,y);
-            Vector2 a = new(-r,-r*.5f), b = new(r,-r*.5f), down = new(0,r);
-            float side = BlockCatalog.Surface(block,false);
-            Quad(mid+a+b,mid+b,mid,mid+a,BlockCatalog.ColorFor(block,true,1),alpha,BlockCatalog.Surface(block,true));
-            Quad(mid+a,mid,mid+down,mid+a+down,BlockCatalog.ColorFor(block,false,.91f),alpha,side);
-            Quad(mid,mid+b,mid+b+down,mid+down,BlockCatalog.ColorFor(block,false,.69f),alpha,side);
+            int width = route.Length*12 + 36;
+            Tile(new(640-width/2,22,width,40),Ink,.93f);
+            Label(route,641-route.Length*6,35,_echo.HasValue ? Mint : _world.Pin.HasValue ? Coral : Amber);
         }
-        void Button(Region rect, int id, string title, bool enabled)
+        if (_coordinates)
         {
-            bool hot = id == _hover;
-            Vector3 fill = !enabled ? Steel : hot ? Paper : id == 10 ? Mint : Active;
-            Tile(rect,fill);
-            Label(title,rect.X+(rect.W-title.Length*12)/2,rect.Y+(rect.H-14)/2,
-                !enabled ? Muted : hot || id == 10 ? Deep : Mint);
+            string coords = Coordinates();
+            Tile(new(22,108,coords.Length*12+28,32),Ink,.9f);
+            Label(coords,36,117,Paper);
+        }
+        var bag = _world.Inventory;
+        if (_cursorCaptured && TryRaycast(6,out var seed) &&
+            _world.Plants.TryGetValue(new(seed.X,seed.Y,seed.Z),out var plant))
+        {
+            int seconds=(int)Math.Clamp(Math.Ceiling((plant.Due-_world.Clock.Days)*WorldClock.SecondsPerDay),0,120);
+            string status=plant.Mature ? "READY" : seconds>0 ? $"{seconds} S" : "CHECK SPACE";
+            string info=$"P  {status}    SHIFT P  AUTO {(plant.Automatic?"ON":"OFF")}";
+            int w=info.Length*12+32;
+            Tile(new(640-w/2,526,w,38),Ink,.92f);
+            Label(info,641-info.Length*6,534,Paper);
+            Box(656-w/2,554,w-32,4,Steel);
+            Box(656-w/2,554,(w-32)*(120-seconds)/120,4,Mint);
+        }
+        else if (SelectedBlock == BlockType.Lantern)
+        {
+            Tile(new(480,533,320,30),Ink,.88f);
+            Label("R  MARK LIGHT    T  REST",497,541,Amber);
+        }
+        string? caption = _notice ?? (bag.SelectedCount > 0 ? SelectedBlock.ToString() : null);
+        if (caption != null)
+        {
+            int half = caption.Length*6+17;
+            Tile(new(640-half,574,2*half,32),Ink,.94f);
+            Label(caption,641-caption.Length*6,583,_notice==null ? Paper : Amber);
         }
 
-        if (_workshop)
+        // Empty slots are transparent wells without item silhouettes or zero counts.
+        Tile(new(313,622,654,78),Deep,.78f,11);
+        for (int i=0; i<PlayerInventory.HotbarSize; i++)
         {
-            Box(0,0,1280,720,Deep,.55f);
-            Tile(new(221,99,838,456),Deep,.45f,16);
-            Tile(new(221,91,838,456),Ink,1,16);
-            Tile(new(247,114,34,34),Mint);
-            Box(255,128,18,5,Deep);
-            Box(262,121,4,19,Deep);
-            Label("Workshop",296,121,Paper,3);
-            Button(Close,12,"ESC",true);
-            Box(247,165,783,1,Steel);
-            for (int i=0; i<Recipe.Book.Count; i++)
-            {
-                Recipe recipe = Recipe.Book[i];
-                Region row = Row(i);
-                bool chosen = _recipe == i;
-                int y = row.Y;
-                Tile(row,chosen ? Active : _hover==i ? Steel : Deep);
-                if (chosen) Box(247,y+13,4,48,Mint);
-                Label($"{i+1}",262,y+30,chosen ? Mint : Muted);
-                Cube(recipe.Output,314,y+37,23);
-                Label(recipe.Output.ToString(),355,y+16,Paper);
-                int available = bag.AvailableBatches(recipe);
-                Label(available>0 ? $"{available} READY" : "UNAVAILABLE",355,y+43,
-                    available>0 ? Mint : Muted);
-            }
-
-            Recipe selected = Recipe.Book[_recipe];
-            int batches = bag.AvailableBatches(selected);
-            Tile(new(553,192,477,94),Steel);
-            Cube(selected.Output,608,239,38);
-            Label($"{selected.Output}  +{selected.Yield}",669,211,Paper,3);
-            Label($"Stored  {bag.GetCount(selected.Output)} / {PlayerInventory.MaximumStackSize}",669,250,Muted);
-            Label("Materials",555,307,Muted);
-            Label("Have / Need",890,307,Muted);
-            for (int i=0; i<selected.Costs.Length; i++)
-            {
-                Ingredient cost = selected.Costs[i];
-                int owned = bag.GetCount(cost.Block);
-                int y = 350+i*38;
-                Cube(cost.Block,571,y,14);
-                Label(cost.Block.ToString(),600,y-7,Paper);
-                Box(733,y-2,129,5,Steel);
-                var color = owned>=cost.Quantity ? Mint : Amber;
-                Box(733,y-2,129*Math.Min(owned,cost.Quantity)/cost.Quantity,5,color);
-                Label($"{owned,2} / {cost.Quantity}",922,y-7,color);
-            }
-            Button(Make,10,"Make   [Enter]",batches>0);
-            Button(MakeAll,11,$"Make all  +{batches*selected.Yield}",batches>0);
-            bool full = bag.GetCount(selected.Output)+selected.Yield>PlayerInventory.MaximumStackSize;
-            Label(batches>0 ? "Shift + Enter   Make all" : full ? "Output full" : "Need materials",
-                555,520,batches>0 ? Muted : Amber);
+            bool selected = bag.SelectedSlot == i;
+            DrawSlot(i, new(319 + i*72, selected ? 620 : 628, 66, 66), false);
         }
-        else
-        {
-            for (int i=0; i<2; i++)
-            {
-                int r=2-i;
-                Vector3 color=i==0 ? Deep : Paper;
-                foreach (int d in new[] {-11,4})
-                {
-                    Box(640+d,360-r,7,2*r,color);
-                    Box(640-r,360+d,2*r,7,color);
-                }
-            }
-            Box(639,359,2,2,Mint);
-            Tile(new(22,22,263,40),Ink,.89f);
-            Box(37,38,8,8,Mint);
-            Label(_isFlying ? "Fly" : "Walk",55,35,Paper);
-            Box(118,32,1,20,Muted,.5f);
-            Tile(new(134,29,26,26),Steel,1,4);
-            Label("E",142,35,Mint);
-            Label("Workshop",172,35,Paper);
-        }
-        string caption = _notice ?? $"{SelectedBlock}   {bag.SelectedCount} / {PlayerInventory.MaximumStackSize}";
-        int half = caption.Length*6+17;
-        Tile(new(640-half,563,2*half,32),Ink,.94f);
-        Label(caption,641-caption.Length*6,572,_notice==null ? Paper : Amber);
-
-        // Group the four crafted materials separately from natural resources.
-        for (int i=0; i<PlayerInventory.SlotCount; i++)
-        {
-            int count=bag.GetCount(i);
-            bool chosen=bag.SelectedSlot==i;
-            int x=228+i*68+(i>=8 ? 12 : 0);
-            int y=chosen ? 603 : 611;
-            if (chosen) Tile(new(x-2,y-2,68,94),Mint);
-            Tile(new(x,y,64,90),chosen ? Active : Ink,chosen ? 1 : .91f);
-            Label("1234567890-="[i].ToString(),x+6,y+7,chosen ? Mint : Muted);
-            Cube(PlayerInventory.GetBlockType(i),x+34,y+39,chosen ? 23 : 20,count>0 || chosen ? 1 : .47f);
-            string digits=count.ToString();
-            Label(digits,x+33-6*digits.Length,y+65,count>0 ? Paper : Muted);
-            Box(x+7,y+83,50,3,Deep);
-            Box(x+7,y+83,(count*50+PlayerInventory.MaximumStackSize-1)/PlayerInventory.MaximumStackSize,3,chosen ? Mint : Muted);
-        }
-        if (data.Count>HudCapacity) throw new InvalidOperationException("HUD too large.");
-        return data.ToArray();
     }
 }

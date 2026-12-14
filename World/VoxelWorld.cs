@@ -1,10 +1,11 @@
 namespace OpenBlock.World;
 
-public sealed class VoxelWorld
+public sealed partial class VoxelWorld
 {
     public const int SeaLevel = 18;
     private readonly Dictionary<ChunkPosition, VoxelChunk> _chunks = new();
-    private readonly Dictionary<BlockPosition, BlockType> _blockChanges = new();
+    private readonly Dictionary<ChunkPosition, Dictionary<BlockPosition, BlockType>> _blockChanges = new();
+    internal event Action<BlockPosition,BlockType,BlockType>? BlockChanged;
 
     public VoxelWorld(
         long seed,
@@ -25,8 +26,29 @@ public sealed class VoxelWorld
     public int GenerationVersion { get; }
     public PlayerInventory Inventory { get; }
     public PlayerView? View { get; internal set; }
+    public WorldClock Clock { get; } = new();
+    internal Dictionary<BlockPosition, ItemStack[]> Crates { get; } = new();
+    internal const int CrateSize = 18;
+
+    internal ItemStack[] OpenCrate(BlockPosition p)
+    {
+        if (GetBlock(p.X,p.Y,p.Z) != BlockType.Crate) throw new InvalidOperationException();
+        if (!Crates.TryGetValue(p, out var slots)) Crates[p] = slots = new ItemStack[CrateSize];
+        return slots;
+    }
+    internal BlockPosition? Beacon { get; private set; }
+    internal BlockPosition? Pin { get; set; }
+    internal int? LegacySaveVersion { get; set; }
+
+    internal bool MarkLantern(BlockPosition? marker)
+    {
+        if (marker is { } p && GetBlock(p.X, p.Y, p.Z) != BlockType.Lantern) return false;
+        Beacon = marker;
+        return true;
+    }
     public int LoadedChunkCount => _chunks.Count;
     public IReadOnlyList<BlockChange> BlockChanges => _blockChanges
+        .Values.SelectMany(chunk => chunk)
         .Select(pair => new BlockChange(pair.Key.X, pair.Key.Y, pair.Key.Z, pair.Value))
         .OrderBy(change => change.X)
         .ThenBy(change => change.Y)
@@ -41,9 +63,9 @@ public sealed class VoxelWorld
         }
 
         chunk = TerrainGenerator.GenerateChunk(position, Seed, GenerationVersion);
-        foreach ((BlockPosition blockPosition, BlockType block) in _blockChanges)
+        if (_blockChanges.TryGetValue(position, out var edits))
         {
-            if (ChunkPosition.FromWorld(blockPosition.X, blockPosition.Z) == position)
+            foreach ((BlockPosition blockPosition, BlockType block) in edits)
             {
                 chunk.SetBlock(
                     ChunkPosition.LocalCoordinate(blockPosition.X),
@@ -55,6 +77,23 @@ public sealed class VoxelWorld
 
         _chunks.Add(position, chunk);
         return chunk;
+    }
+
+    // Index saved edits without generating the terrain of every place ever visited.
+    internal void RestoreChange(BlockChange change)
+    {
+        var position = new BlockPosition(change.X, change.Y, change.Z);
+        var chunk = ChunkPosition.FromWorld(change.X, change.Z);
+        if (_chunks.ContainsKey(chunk))
+            throw new InvalidOperationException("Restore edits before loading chunks.");
+        RecordChange(chunk, position, change.Block);
+    }
+
+    private void RecordChange(ChunkPosition chunk, BlockPosition position, BlockType block)
+    {
+        if (!_blockChanges.TryGetValue(chunk, out var edits))
+            _blockChanges.Add(chunk, edits = new());
+        edits[position] = block;
     }
 
     public int UnloadChunksOutside(ChunkPosition center, int radius)
@@ -96,22 +135,36 @@ public sealed class VoxelWorld
         VoxelChunk chunk = GetChunk(chunkPosition);
         int localX = ChunkPosition.LocalCoordinate(worldX);
         int localZ = ChunkPosition.LocalCoordinate(worldZ);
-        if (chunk.GetBlock(localX, y, localZ) == type)
+        BlockType previous=chunk.GetBlock(localX,y,localZ);
+        if (previous == type)
         {
             return false;
         }
 
-        chunk.SetBlock(localX, y, localZ, type);
         var position = new BlockPosition(worldX, y, worldZ);
+        if (Crates.TryGetValue(position, out var slots))
+        {
+            if (slots.Any(s => !s.IsEmpty)) return false;
+            Crates.Remove(position);
+        }
+        chunk.SetBlock(localX, y, localZ, type);
+        if (type == BlockType.Nursery) Plants[position] = new(position, NextGrowth, false);
+        else Plants.Remove(position);
+        if (position == Beacon && type != BlockType.Lantern) Beacon = null;
         if (type == TerrainGenerator.GetBaseBlock(worldX, y, worldZ, Seed, GenerationVersion))
         {
-            _blockChanges.Remove(position);
+            if (_blockChanges.TryGetValue(chunkPosition, out var edits))
+            {
+                edits.Remove(position);
+                if (edits.Count == 0) _blockChanges.Remove(chunkPosition);
+            }
         }
         else
         {
-            _blockChanges[position] = type;
+            RecordChange(chunkPosition, position, type);
         }
 
+        BlockChanged?.Invoke(position,previous,type);
         return true;
     }
 

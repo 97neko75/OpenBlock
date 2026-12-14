@@ -15,7 +15,11 @@ public enum BlockType : byte
     Boards,
     Slate,
     Adobe,
-    Mosaic
+    Mosaic,
+    Lumen,
+    Lantern,
+    Crate,
+    Nursery
 }
 
 public readonly record struct BlockMaterial(
@@ -28,8 +32,8 @@ public readonly record struct BlockMaterial(
 
 public static class BlockCatalog
 {
-    // The low four bits identify the material, bit four marks the upper face.
-    public static float Surface(BlockType type, bool top) => (int)type + (top ? 16 : 0);
+    // Reserve the low byte for the block ID.
+    public static float Surface(BlockType type, bool top) => (int)type + (top ? 256 : 0);
 
     public static BlockMaterial Get(BlockType type) => type switch
     {
@@ -47,6 +51,10 @@ public static class BlockCatalog
         BlockType.Slate => new("Slate", 'r', .32f, .42f, .54f, true),
         BlockType.Adobe => new("Adobe", 'c', .85f, .41f, .27f, true),
         BlockType.Mosaic => new("Mosaic", 'm', .16f, .77f, .71f, true),
+        BlockType.Lumen => new("Lumen", 'v', .29f, .34f, .48f, true),
+        BlockType.Lantern => new("Lantern", 'o', .89f, .53f, .19f, true),
+        BlockType.Crate => new("Crate", 'k', .65f, .37f, .16f, true),
+        BlockType.Nursery => new("Nursery", 'n', .33f, .66f, .34f, true),
         _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Unknown block type.")
     };
 

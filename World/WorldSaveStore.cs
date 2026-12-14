@@ -5,7 +5,7 @@ namespace OpenBlock.World;
 
 public static class WorldSaveStore
 {
-    private const int CurrentFormatVersion = 4;
+    private const int CurrentFormatVersion = 8;
     private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true };
 
     public static VoxelWorld LoadOrCreate(long seed)
@@ -40,17 +40,16 @@ public static class WorldSaveStore
             throw new InvalidDataException($"The world save at '{path}' uses unsupported terrain generator version {generatorVersion}.");
         }
 
-        if (document.FormatVersion == 3)
+        PlayerInventory inventory = document.FormatVersion switch
         {
-            if (document.InventoryCounts is not { Length: 8 } || (uint)document.SelectedSlot >= 8)
-                throw new InvalidDataException("Invalid version 3 inventory.");
-            document.InventoryCounts = [.. document.InventoryCounts, 0, 0, 0, 0];
-        }
-
-        PlayerInventory inventory = document.FormatVersion >= 3
-            ? PlayerInventory.Restore(document.SelectedSlot, document.InventoryCounts ?? [])
-            : new PlayerInventory();
+            1 or 2 => new PlayerInventory(),
+            3 or 4 or 5 => PlayerInventory.Migrate(document.FormatVersion,
+                document.SelectedSlot, document.InventoryCounts ?? []),
+            _ => PlayerInventory.Restore(document.SelectedSlot, document.Slots ?? [])
+        };
         var world = new VoxelWorld(seed, generatorVersion, inventory);
+        if (document.FormatVersion < CurrentFormatVersion)
+            world.LegacySaveVersion = document.FormatVersion;
         if (document.FormatVersion >= 4 && document.View is PlayerView view &&
             Math.Abs(view.X) <= 4_000_000 && Math.Abs(view.Z) <= 4_000_000 &&
             view.Y >= 1 && view.Y <= VoxelChunk.Height + 16 && Math.Abs(view.Pitch) <= 1.54f &&
@@ -63,10 +62,42 @@ public static class WorldSaveStore
                 throw new InvalidDataException($"The world save at '{path}' contains an invalid block change.");
             }
 
-            world.SetBlock(change.X, change.Y, change.Z, change.Block);
+            world.RestoreChange(change);
         }
 
-        Console.WriteLine($"Loaded {world.BlockChanges.Count:N0} block changes for seed {seed}.");
+        if (document.FormatVersion >= 7)
+        {
+            if (document.Crates == null) throw new InvalidDataException("Missing crate data.");
+            var locations = document.Changes.Where(c => c.Block == BlockType.Crate)
+                .Select(c => new BlockPosition(c.X,c.Y,c.Z)).ToHashSet();
+            foreach (var crate in document.Crates)
+            {
+                if (crate.Slots is not {Length: VoxelWorld.CrateSize} ||
+                    crate.Slots.Any(s => s != default && (s.Count is < 1 or > PlayerInventory.MaximumStackSize ||
+                        PlayerInventory.GetDrop(s.Block) == BlockType.Air)) ||
+                    !locations.Contains(crate.Position) || !world.Crates.TryAdd(crate.Position, crate.Slots))
+                    throw new InvalidDataException("Invalid storage crate.");
+            }
+        }
+        if (document.FormatVersion >= 8)
+        {
+            var roots = document.Changes.Where(c=>c.Block==BlockType.Nursery)
+                .Select(c=>new BlockPosition(c.X,c.Y,c.Z)).ToHashSet();
+            if (document.Plants == null || roots.Count != document.Plants.Length)
+                throw new InvalidDataException("Missing nursery records.");
+            foreach (var plant in document.Plants)
+                if (!roots.Remove(plant.Root) || !double.IsFinite(plant.Due) || plant.Due < 0 ||
+                    !world.Plants.TryAdd(plant.Root,plant))
+                    throw new InvalidDataException("Invalid nursery record.");
+        }
+        if (document.FormatVersion >= 5)
+        {
+            world.Clock.Restore(document.Days);
+            world.MarkLantern(document.Beacon);
+            if (document.Pin is { Y: >= 0 and < VoxelChunk.Height } pin)
+                world.Pin = pin;
+        }
+        Console.WriteLine($"Loaded {document.Changes.Length:N0} block changes for seed {seed}.");
         return world;
     }
 
@@ -86,16 +117,31 @@ public static class WorldSaveStore
             GeneratorVersion = world.GenerationVersion,
             SelectedSlot = world.Inventory.SelectedSlot,
             View = world.View,
-            InventoryCounts = world.Inventory.CopyCounts(),
+            Days = world.Clock.Days,
+            Beacon = world.Beacon,
+            Pin = world.Pin,
+            Slots = world.Inventory.Snapshot(),
+            Plants = world.Plants.Values.ToArray(),
+            Crates = world.Crates.Where(pair => pair.Value.Any(s => !s.IsEmpty))
+                .Select(pair => new CrateRecord(pair.Key, pair.Value)).ToArray(),
             Changes = world.BlockChanges.ToArray()
         };
 
         string temporaryPath = path + ".tmp";
         File.WriteAllText(temporaryPath, JsonSerializer.Serialize(document, SerializerOptions));
         if (File.Exists(path))
+        {
+            // Keep an old-format copy separate from the rolling autosave backup.
+            if (world.LegacySaveVersion is int legacy)
+            {
+                string archive = path + $".v{legacy}.bak";
+                if (!File.Exists(archive)) File.Copy(path, archive);
+            }
             File.Replace(temporaryPath, path, path + ".bak");
+        }
         else
             File.Move(temporaryPath, path);
+        world.LegacySaveVersion = null;
         return path;
     }
 
@@ -119,13 +165,21 @@ public static class WorldSaveStore
         return Path.Combine(outputDirectory, "cseed", filename);
     }
 
+    private readonly record struct CrateRecord(BlockPosition Position, ItemStack[] Slots);
     private sealed class WorldSaveDocument
     {
+        public CrateRecord[]? Crates { get; set; }
+        public Plant[]? Plants { get; set; }
         public int FormatVersion { get; set; }
         public long Seed { get; set; }
         public int GeneratorVersion { get; set; }
         public PlayerView? View { get; set; }
+        public double Days { get; set; }
+        public BlockPosition? Beacon { get; set; }
+        public BlockPosition? Pin { get; set; }
         public int SelectedSlot { get; set; }
+        public ItemStack[]? Slots { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public int[]? InventoryCounts { get; set; }
         public BlockChange[] Changes { get; set; } = [];
     }

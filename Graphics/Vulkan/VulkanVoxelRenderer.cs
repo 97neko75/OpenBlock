@@ -8,6 +8,7 @@ using Silk.NET.Vulkan;
 using Silk.NET.Vulkan.Extensions.KHR;
 using Silk.NET.Windowing;
 using OpenBlock.World;
+using OpenBlock.Mods;
 using VulkanImage = Silk.NET.Vulkan.Image;
 using VulkanBuffer = Silk.NET.Vulkan.Buffer;
 using VulkanSemaphore = Silk.NET.Vulkan.Semaphore;
@@ -17,17 +18,17 @@ namespace OpenBlock.Graphics.Vulkan;
 internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
 {
     private const int SceneChunkRadius = 2;
-    private const float PlayerRadius = 0.30f;
-    private const float PlayerEyeHeight = 1.62f;
-    private const float PlayerHeadClearance = 0.18f;
-    private const float PlayerMoveSubstep = 0.20f;
+    private readonly PlayerMovement _movement;
     private static readonly string SwapchainExtension = KhrSwapchain.ExtensionName;
     private readonly IWindow _window;
     private readonly VoxelWorld _world;
     private readonly IKeyboard _keyboard;
     private readonly IMouse _mouse;
+    private readonly ModLoader _mods;
     private readonly Dictionary<ChunkPosition, ChunkBuffer> _meshes = new();
-    private OverlayVertex[] _overlayVertices;
+    private readonly ChunkBuffer _skyTriangle = new();
+    private readonly List<OverlayVertex> _overlayVertices = new(HudCapacity);
+    private bool _overlayDirty = true;
     private ChunkPosition _renderedChunkCenter;
     private Vector3 _cameraPosition;
     private float _cameraYaw;
@@ -37,8 +38,6 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
     private bool _cursorCaptured;
     private bool _isFlying = true;
     private bool _wasFlightTogglePressed;
-    private bool _isGrounded;
-    private float _verticalVelocity;
     private bool _pendingBreak;
     private bool _pendingPlace;
     private BlockType SelectedBlock => _world.Inventory.SelectedBlock;
@@ -78,12 +77,15 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
     private Fence _frameFence;
     private bool _disposed;
 
-    public VulkanVoxelRenderer(IWindow window, VoxelWorld world, IKeyboard keyboard, IMouse mouse)
+    public VulkanVoxelRenderer(IWindow window, VoxelWorld world, IKeyboard keyboard, IMouse mouse, ModLoader mods)
     {
         _window = window;
         _world = world;
+        _movement = new PlayerMovement(world);
         _keyboard = keyboard;
         _mouse = mouse;
+        _mods = mods;
+        _world.BlockChanged += OnPluginWorldBlockChanged;
         Vector3 target = new(8f, 13f, 8f);
         Vector3 eyeOffset = Vector3.Normalize(new Vector3(1.25f, 0.92f, 1.35f)) * 49f;
         _cameraPosition = target + eyeOffset;
@@ -106,7 +108,6 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
             if (!_isFlying) MoveOutOfSolidBlocks();
         }
         _renderedChunkCenter = GetCameraChunkCenter();
-        _overlayVertices = BuildHud();
         _mouse.MouseMove += OnMouseMove;
         _mouse.MouseDown += OnMouseDown;
         _mouse.MouseUp += OnMouseUp;
@@ -136,20 +137,21 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         }
 
         UpdateTimers(deltaTime);
-        if (_workshop || !_cursorCaptured) return;
+        if (_packOpen || !_cursorCaptured) return;
 
         if (deltaTime <= 0 || deltaTime > 0.25)
         {
             return;
         }
 
+        _mods.Update(deltaTime);
+        AdvanceExploration(deltaTime);
         bool flightTogglePressed = _keyboard.IsKeyPressed(Key.F);
         if (flightTogglePressed && !_wasFlightTogglePressed)
         {
             _isFlying = !_isFlying;
             UpdateOverlayVertices();
-            _verticalVelocity = 0f;
-            _isGrounded = false;
+            _movement.Reset();
             if (!_isFlying)
             {
                 MoveOutOfSolidBlocks();
@@ -186,6 +188,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         RememberView();
         UpdateChunkStreaming();
         UpdateActions(frameTime);
+        if (_buildMode != 0 && !_hideHud) UpdateOverlayVertices();
     }
 
     private void UpdateFlyingMovement(Vector3 horizontalMovement, float deltaTime)
@@ -199,135 +202,19 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
             movement = Vector3.Normalize(movement);
             float speed = _keyboard.IsKeyPressed(Key.ShiftLeft) ? 30f : 10f;
             _cameraPosition += movement * speed * deltaTime;
-            _cameraPosition.Y = Math.Clamp(_cameraPosition.Y, PlayerEyeHeight + 0.05f, VoxelChunk.Height + 16f);
+            _cameraPosition.Y = Math.Clamp(_cameraPosition.Y, PlayerMovement.EyeHeight + 0.05f, VoxelChunk.Height + 16f);
         }
     }
 
     private void UpdateWalkingMovement(Vector3 horizontalMovement, float deltaTime)
     {
-        bool inWater = IsPlayerInWater(_cameraPosition);
-        if (_keyboard.IsKeyPressed(Key.Space) && (_isGrounded || IsPlayerGrounded()))
-        {
-            _verticalVelocity = inWater ? 4.5f : 8f;
-            _isGrounded = false;
-        }
-
-        if (horizontalMovement.LengthSquared() > 0f)
-        {
-            horizontalMovement = Vector3.Normalize(horizontalMovement);
-            float speed = inWater ? 3f : _keyboard.IsKeyPressed(Key.ShiftLeft) ? 7.5f : 4.5f;
-            MovePlayerHorizontally(horizontalMovement * speed * deltaTime);
-        }
-
-        float gravity = inWater ? 7f : 24f;
-        if (inWater && _keyboard.IsKeyPressed(Key.Space))
-        {
-            _verticalVelocity = Math.Min(_verticalVelocity + 14f * deltaTime, 4.5f);
-        }
-        else
-        {
-            _verticalVelocity = Math.Max(_verticalVelocity - gravity * deltaTime, inWater ? -5f : -32f);
-        }
-
-        MovePlayerVertically(_verticalVelocity * deltaTime);
-    }
-
-    private void MovePlayerHorizontally(Vector3 displacement)
-    {
-        int steps = Math.Max(1, (int)MathF.Ceiling(MathF.Max(MathF.Abs(displacement.X), MathF.Abs(displacement.Z)) / PlayerMoveSubstep));
-        float stepX = displacement.X / steps;
-        float stepZ = displacement.Z / steps;
-
-        for (int step = 0; step < steps; step++)
-        {
-            _cameraPosition.X += stepX;
-            if (IsPlayerColliding(_cameraPosition))
-            {
-                _cameraPosition.X -= stepX;
-            }
-
-            _cameraPosition.Z += stepZ;
-            if (IsPlayerColliding(_cameraPosition))
-            {
-                _cameraPosition.Z -= stepZ;
-            }
-        }
-    }
-
-    private void MovePlayerVertically(float displacement)
-    {
-        if (MathF.Abs(displacement) < 0.00001f)
-        {
-            return;
-        }
-
-        int steps = Math.Max(1, (int)MathF.Ceiling(MathF.Abs(displacement) / PlayerMoveSubstep));
-        float stepY = displacement / steps;
-        _isGrounded = false;
-
-        for (int step = 0; step < steps; step++)
-        {
-            _cameraPosition.Y += stepY;
-            if (!IsPlayerColliding(_cameraPosition))
-            {
-                continue;
-            }
-
-            _cameraPosition.Y -= stepY;
-            _isGrounded = stepY < 0f;
-            _verticalVelocity = 0f;
-            break;
-        }
-
-        _cameraPosition.Y = Math.Max(_cameraPosition.Y, PlayerEyeHeight + 1f);
-    }
-
-    private bool IsPlayerGrounded()
-    {
-        Vector3 justBelow = _cameraPosition - new Vector3(0f, 0.04f, 0f);
-        return IsPlayerColliding(justBelow);
-    }
-
-    private bool IsPlayerInWater(Vector3 eyePosition)
-    {
-        float waistY = eyePosition.Y - 0.85f;
-        int blockX = (int)MathF.Floor(eyePosition.X);
-        int blockZ = (int)MathF.Floor(eyePosition.Z);
-        return _world.GetBlock(blockX, (int)MathF.Floor(waistY), blockZ) == BlockType.Water ||
-               _world.GetBlock(blockX, (int)MathF.Floor(waistY + 0.5f), blockZ) == BlockType.Water;
-    }
-
-    private bool IsPlayerColliding(Vector3 eyePosition)
-    {
-        const float edgeEpsilon = 0.001f;
-        int minX = (int)MathF.Floor(eyePosition.X - PlayerRadius + edgeEpsilon);
-        int maxX = (int)MathF.Floor(eyePosition.X + PlayerRadius - edgeEpsilon);
-        int minY = (int)MathF.Floor(eyePosition.Y - PlayerEyeHeight + edgeEpsilon);
-        int maxY = (int)MathF.Floor(eyePosition.Y + PlayerHeadClearance - edgeEpsilon);
-        int minZ = (int)MathF.Floor(eyePosition.Z - PlayerRadius + edgeEpsilon);
-        int maxZ = (int)MathF.Floor(eyePosition.Z + PlayerRadius - edgeEpsilon);
-
-        for (int y = minY; y <= maxY; y++)
-        {
-            for (int z = minZ; z <= maxZ; z++)
-            {
-                for (int x = minX; x <= maxX; x++)
-                {
-                    BlockType block = _world.GetBlock(x, y, z);
-                    if (BlockCatalog.Get(block).IsOpaque)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
+        _movement.Move(ref _cameraPosition, horizontalMovement, _keyboard.IsKeyPressed(Key.Space),
+            _keyboard.IsKeyPressed(Key.ShiftLeft), deltaTime);
     }
 
     private void MoveOutOfSolidBlocks()
     {
-        if (!IsPlayerColliding(_cameraPosition))
+        if (!_movement.Collides(_cameraPosition))
         {
             return;
         }
@@ -335,7 +222,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         for (int step = 1; step <= VoxelChunk.Height * 4 + 8; step++)
         {
             Vector3 candidate = _cameraPosition + new Vector3(0f, 0.25f * step, 0f);
-            if (IsPlayerColliding(candidate))
+            if (_movement.Collides(candidate))
             {
                 continue;
             }
@@ -356,6 +243,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         Fence frameFence = _frameFence;
         Ensure(_vk.WaitForFences(_device, 1, &frameFence, Vk.True, ulong.MaxValue), "wait for frame fence");
 
+        if (_overlayDirty) UploadHud();
         uint imageIndex = 0;
         Result acquireResult = _swapchainApi.AcquireNextImage(
             _device,
@@ -430,6 +318,13 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         CreateRenderPass();
         CreateGraphicsPipeline();
         CreateCrosshairPipeline();
+        // Negative surface IDs mark the full-screen background in the world shader.
+        Upload(_skyTriangle,
+        [
+            new(new(-1, -1, 0), default, -1, default),
+            new(new( 3, -1, 0), default, -1, default),
+            new(new(-1,  3, 0), default, -1, default)
+        ]);
         StreamMeshes();
         CreateCrosshairVertexBuffer();
         CreateFramebuffers();
@@ -919,7 +814,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
             Stride = (uint)sizeof(GpuVertex),
             InputRate = VertexInputRate.Vertex
         };
-        VertexInputAttributeDescription* attributes = stackalloc VertexInputAttributeDescription[3];
+        VertexInputAttributeDescription* attributes = stackalloc VertexInputAttributeDescription[4];
         attributes[0] = new VertexInputAttributeDescription
         {
             Location = 0,
@@ -940,12 +835,18 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
             Format = Format.R32Sfloat,
             Offset = 6 * sizeof(float)
         };
+        attributes[3] = new VertexInputAttributeDescription
+        {
+            Location = 3, Binding = 0,
+            Format = Format.R32G32Sfloat,
+            Offset = 7 * sizeof(float)
+        };
         PipelineVertexInputStateCreateInfo vertexInput = new()
         {
             SType = StructureType.PipelineVertexInputStateCreateInfo,
             VertexBindingDescriptionCount = 1,
             PVertexBindingDescriptions = &binding,
-            VertexAttributeDescriptionCount = 3,
+            VertexAttributeDescriptionCount = 4,
             PVertexAttributeDescriptions = attributes
         };
         PipelineInputAssemblyStateCreateInfo inputAssembly = new()
@@ -1270,7 +1171,6 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
 
     private void CreateCrosshairVertexBuffer()
     {
-        ulong bufferSize = (ulong)(_overlayVertices.Length * sizeof(OverlayVertex));
         BufferCreateInfo bufferInfo = new()
         {
             SType = StructureType.BufferCreateInfo,
@@ -1298,37 +1198,22 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         Ensure(_vk.AllocateMemory(_device, &allocationInfo, null, &createdMemory), "allocate overlay vertex memory");
         _overlayVertexMemory = createdMemory;
         Ensure(_vk.BindBufferMemory(_device, _overlayVertexBuffer, _overlayVertexMemory, 0), "bind overlay vertex memory");
-
-        void* mappedMemory = null;
-        Ensure(_vk.MapMemory(_device, _overlayVertexMemory, 0, bufferSize, default, &mappedMemory), "map overlay vertex memory");
-        try
-        {
-            fixed (OverlayVertex* vertexPointer = _overlayVertices)
-            {
-                System.Buffer.MemoryCopy(vertexPointer, mappedMemory, (long)bufferSize, (long)bufferSize);
-            }
-        }
-        finally
-        {
-            _vk.UnmapMemory(_device, _overlayVertexMemory);
-        }
     }
 
-    private void UpdateOverlayVertices()
-    {
-        _overlayVertices = BuildHud();
-        if (_overlayVertices.Length == 0 || _device.Handle == 0 || _overlayVertexMemory.Handle == 0)
-        {
-            return;
-        }
+    // Coalesce cursor motion into one upload per frame, after the previous draw's fence.
+    private void UpdateOverlayVertices() => _overlayDirty = true;
 
-        Ensure(_vk.DeviceWaitIdle(_device), "wait before updating overlay");
-        ulong bufferSize = (ulong)(_overlayVertices.Length * sizeof(OverlayVertex));
+    private void UploadHud()
+    {
+        BuildHud();
+        _overlayDirty = false;
+        if (_overlayVertices.Count == 0) return;
+        ulong bufferSize = (ulong)(_overlayVertices.Count * sizeof(OverlayVertex));
         void* mappedMemory = null;
         Ensure(_vk.MapMemory(_device, _overlayVertexMemory, 0, bufferSize, default, &mappedMemory), "map overlay vertex memory");
         try
         {
-            fixed (OverlayVertex* vertexPointer = _overlayVertices)
+            fixed (OverlayVertex* vertexPointer = CollectionsMarshal.AsSpan(_overlayVertices))
             {
                 System.Buffer.MemoryCopy(vertexPointer, mappedMemory, (long)bufferSize, (long)bufferSize);
             }
@@ -1414,6 +1299,8 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         public Matrix4x4 ViewProjection;
         public Vector4 Eye;
         public Vector4 Target;
+        public Vector4 Sun;
+        public Vector4 Look;
     }
 
     private void RecordCommandBuffer(CommandBuffer commandBuffer, int imageIndex, Matrix4x4 viewProjection)
@@ -1450,7 +1337,17 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         _vk.CmdBeginRenderPass(commandBuffer, &renderPassInfo, SubpassContents.Inline);
         _vk.CmdBindPipeline(commandBuffer, PipelineBindPoint.Graphics, _graphicsPipeline);
         ulong offset = 0;
-        CameraData camera = new() { ViewProjection = viewProjection, Eye = new Vector4(_cameraPosition, 1) };
+        float angle = _world.Clock.SunAngle;
+        float altitude = MathF.Sin(angle);
+        bool heldLight = SelectedBlock == BlockType.Lantern && _world.Inventory.SelectedCount > 0;
+        CameraData camera = new()
+        {
+            ViewProjection = viewProjection,
+            Eye = new Vector4(_cameraPosition, heldLight ? 1 : 0),
+            Sun = new Vector4(MathF.Cos(angle), .96f * altitude, .28f * altitude,
+                (float)(_world.Clock.Phase * WorldClock.SecondsPerDay)),
+            Look = new Vector4(GetForwardDirection(), (float)_swapchainExtent.Width / _swapchainExtent.Height)
+        };
         if (!_hideHud && _cursorCaptured && TryRaycast(6f, out BlockHit hit))
             camera.Target = new Vector4(hit.X, hit.Y, hit.Z, 1);
         _vk.CmdPushConstants(commandBuffer, _pipelineLayout, ShaderStageFlags.VertexBit, 0, (uint)sizeof(CameraData), &camera);
@@ -1461,10 +1358,13 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
             _vk.CmdBindVertexBuffers(commandBuffer, 0, 1, &buffer, &offset);
             _vk.CmdDraw(commandBuffer, mesh.Count, 1, 0, 0);
         }
+        VulkanBuffer sky = _skyTriangle.Buffer;
+        _vk.CmdBindVertexBuffers(commandBuffer, 0, 1, &sky, &offset);
+        _vk.CmdDraw(commandBuffer, 3, 1, 0, 0);
         _vk.CmdBindPipeline(commandBuffer, PipelineBindPoint.Graphics, _crosshairPipeline);
         VulkanBuffer overlayBuffer = _overlayVertexBuffer;
         _vk.CmdBindVertexBuffers(commandBuffer, 0, 1, &overlayBuffer, &offset);
-        _vk.CmdDraw(commandBuffer, (uint)_overlayVertices.Length, 1, 0, 0);
+        _vk.CmdDraw(commandBuffer, (uint)_overlayVertices.Count, 1, 0, 0);
         _vk.CmdEndRenderPass(commandBuffer);
         Ensure(_vk.EndCommandBuffer(commandBuffer), "end command buffer");
     }
@@ -1510,14 +1410,9 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
     private void OnMouseMove(IMouse mouse, Vector2 position)
     {
         _ = mouse;
-        if (_workshop)
+        if (_packOpen)
         {
-            int hitId = Hit(position);
-            if (hitId != _hover)
-            {
-                _hover = hitId;
-                UpdateOverlayVertices();
-            }
+            TrackPackPointer(position);
             return;
         }
         if (!_cursorCaptured)
@@ -1559,6 +1454,11 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         {
             BlockType target = _world.GetBlock(hit.X, hit.Y, hit.Z);
             BlockType drop = PlayerInventory.GetDrop(target);
+            if (target == BlockType.Crate && _world.OpenCrate(new(hit.X,hit.Y,hit.Z)).Any(s=>!s.IsEmpty))
+            {
+                Notify("EMPTY STORAGE FIRST");
+                return;
+            }
             if (target == BlockType.Bedrock)
             {
                 return;
@@ -1566,16 +1466,18 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
 
             if (drop != BlockType.Air && !_world.Inventory.CanAdd(drop))
             {
-                Notify($"{drop} FULL");
+                Notify("BACKPACK FULL");
                 return;
             }
 
             if (target != BlockType.Air && _world.SetBlock(hit.X, hit.Y, hit.Z, BlockType.Air))
             {
+                if (_echo == new BlockPosition(hit.X, hit.Y, hit.Z)) _echo = null;
+                _lastBatch = null;
                 if (drop != BlockType.Air)
                 {
                     _world.Inventory.TryAdd(drop);
-                    Console.WriteLine($"Collected {BlockCatalog.Get(drop).Name} x1 ({_world.Inventory.GetCount(drop)} in stack).");
+                    Console.WriteLine($"Collected {BlockCatalog.Get(drop).Name} x1 ({_world.Inventory.GetCount(drop)} total).");
                 }
 
                 Console.WriteLine($"Broke {BlockCatalog.Get(target).Name} at ({hit.X}, {hit.Y}, {hit.Z}).");
@@ -1587,21 +1489,38 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
             return;
         }
 
+        if (placeBlock && !ShiftDown && _world.GetBlock(hit.X,hit.Y,hit.Z)==BlockType.Crate)
+        {
+            OpenStorage(hit);
+            return;
+        }
+        if (placeBlock && _buildMode != 0)
+        {
+            CancelActions();
+            BuildBatch(hit);
+            return;
+        }
         if (placeBlock && _world.Inventory.SelectedCount == 0)
         {
-            Notify($"{SelectedBlock} EMPTY");
+            Notify("EMPTY SLOT / E BACKPACK");
             return;
         }
 
+        BlockType placed = SelectedBlock;
+        if (placed == BlockType.Nursery && (!_world.HasSoil(new(hit.PlaceX,hit.PlaceY,hit.PlaceZ)) ||
+            hit.PlaceY + 6 >= VoxelChunk.Height))
+        { Notify("NEED SOIL AND HEIGHT"); return; }
         if (placeBlock && IsInsideRenderedArea(hit.PlaceX, hit.PlaceZ) &&
             _world.GetBlock(hit.PlaceX, hit.PlaceY, hit.PlaceZ) == BlockType.Air &&
             !WouldIntersectPlayer(hit.PlaceX, hit.PlaceY, hit.PlaceZ) &&
-            _world.SetBlock(hit.PlaceX, hit.PlaceY, hit.PlaceZ, SelectedBlock))
+            _world.SetBlock(hit.PlaceX, hit.PlaceY, hit.PlaceZ, placed))
         {
             _world.Inventory.TryConsumeSelected();
-            Console.WriteLine($"Placed {BlockCatalog.Get(SelectedBlock).Name} at ({hit.PlaceX}, {hit.PlaceY}, {hit.PlaceZ}); {_world.Inventory.SelectedCount} left.");
+            _lastBatch = null;
+            Console.WriteLine($"Placed {BlockCatalog.Get(placed).Name} at ({hit.PlaceX}, {hit.PlaceY}, {hit.PlaceZ}); {_world.Inventory.SelectedCount} left.");
             _dirty = true;
-            Notify(null);
+            Notify(placed == BlockType.Lantern ? "R SET HOME / T REST" :
+                placed == BlockType.Nursery ? "P HARVEST / SHIFT P AUTO" : null);
             RefreshBlock(hit.PlaceX, hit.PlaceZ);
         }
     }
@@ -1677,9 +1596,9 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
     }
 
     private bool WouldIntersectPlayer(int x, int y, int z) =>
-        _cameraPosition.X + PlayerRadius > x && _cameraPosition.X - PlayerRadius < x + 1 &&
-        _cameraPosition.Y + PlayerHeadClearance > y && _cameraPosition.Y - PlayerEyeHeight < y + 1 &&
-        _cameraPosition.Z + PlayerRadius > z && _cameraPosition.Z - PlayerRadius < z + 1;
+        _cameraPosition.X + PlayerMovement.Radius > x && _cameraPosition.X - PlayerMovement.Radius < x + 1 &&
+        _cameraPosition.Y + PlayerMovement.HeadClearance > y && _cameraPosition.Y - PlayerMovement.EyeHeight < y + 1 &&
+        _cameraPosition.Z + PlayerMovement.Radius > z && _cameraPosition.Z - PlayerMovement.Radius < z + 1;
 
     private void UpdateChunkStreaming()
     {
@@ -1738,6 +1657,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
 
         RememberView();
         _disposed = true;
+        _world.BlockChanged -= OnPluginWorldBlockChanged;
         _mouse.MouseMove -= OnMouseMove;
         _mouse.MouseDown -= OnMouseDown;
         _mouse.MouseUp -= OnMouseUp;
@@ -1781,6 +1701,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
             if (_overlayVertexBuffer.Handle != 0) _vk.DestroyBuffer(_device, _overlayVertexBuffer, null);
             if (_overlayVertexMemory.Handle != 0) _vk.FreeMemory(_device, _overlayVertexMemory, null);
             foreach (ChunkBuffer mesh in _meshes.Values) FreeMesh(mesh);
+            FreeMesh(_skyTriangle);
 
             if (_swapchain.Handle != 0) _swapchainApi.DestroySwapchain(_device, _swapchain, null);
             _vk.DestroyDevice(_device, null);
@@ -1807,12 +1728,14 @@ internal sealed unsafe partial class VulkanVoxelRenderer : IDisposable
         public readonly Vector3 Color;
 
         public readonly float Surface;
+        public readonly Vector2 Light;
 
-        public GpuVertex(Vector3 position, Vector3 color, float surface)
+        public GpuVertex(Vector3 position, Vector3 color, float surface, Vector2 light)
         {
             Position = position;
             Color = color;
             Surface = surface;
+            Light = light;
         }
     }
 

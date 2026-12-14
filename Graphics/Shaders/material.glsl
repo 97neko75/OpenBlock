@@ -13,8 +13,8 @@ float dash(float phase, float width)
 
 vec3 paint(vec3 base, float surface, vec2 uv, vec2 seed, float detail)
 {
-    int id = int(surface) & 15;
-    bool cap = surface > 15.;
+    int id = int(surface) & 255;
+    bool cap = surface >= 256.;
     vec2 p = (floor(clamp(uv,0.,.99999)*32.)+.5)/32.;
     vec2 q = p + seed;
     float n = hash21(floor(q*32.));
@@ -107,6 +107,49 @@ vec3 paint(vec3 base, float surface, vec2 uv, vec2 seed, float detail)
         if (abs(d-.47)<.024 || d<.13 || d>.86)
             tint = vec3(1.,.79,.39)*base.g*1.24;
         else if (abs(d-.28)<.024) tint = vec3(.79,1.,.95)*base.g;
+    }
+    else if (id == 14)
+    {
+        // Staggered needles of teal crystal embedded in violet shale.
+        vec2 g = vec2(p.x - .32*p.y, p.y)*vec2(4., 2.);
+        g.y += hash21(vec2(floor(g.x),t));
+        vec2 v = fract(g)-.5;
+        float d = abs(v.x)*1.4+abs(v.y);
+        tint *= .78 + .42*patchTone;
+        if (d < .36) tint = mix(vec3(.18,.71,.81),vec3(.71,1.,.86),step(0.,v.x));
+    }
+    else if (id == 15)
+    {
+        // A brass cage around a glowing lozenge.
+        vec2 v = abs(p-.5);
+        float d = v.x+v.y;
+        tint = vec3(.19,.16,.21);
+        if (max(v.x,v.y)<.45) tint = vec3(.78,.42,.15);
+        if (max(v.x,v.y)<.39) tint = vec3(.26,.19,.22);
+        if (d<.38 || min(v.x,v.y)<.045) tint = vec3(1.,.67,.23);
+        if (d<.27) tint = vec3(1.,.96,.69);
+        if (min(v.x,v.y)>.31 && max(v.x,v.y)<.37) tint = vec3(1.,.77,.29);
+    }
+    else if (id == 16) {
+        vec2 v = abs(p-.5);
+        tint *= .92 + .13*hash21(vec2(floor(p.x*5.),t));
+        if (fract(p.x*5.)<.14) tint *= .58;
+        if (abs(v.x-v.y)<.055) tint=vec3(.93,.66,.35);
+        if (max(v.x,v.y)>.395) tint=vec3(.15,.27,.31);
+        if (min(v.x,v.y)>.415) tint=vec3(.93,.76,.48);
+        if (v.x+v.y<.24) tint=vec3(.08,.19,.23);
+        if (v.x+v.y<.16) tint=vec3(.32,.89,.75);
+        if (v.x+v.y<.08) tint=vec3(.05,.3,.29);
+    }
+    else if (id == 17) {
+        vec2 a=abs(p-.5);
+        tint=vec3(.24,.16,.12)+patchTone*.07;
+        if (max(a.x,a.y)>.405) tint=vec3(.68,.39,.21);
+        if (max(a.x,a.y)>.46) tint=vec3(.96,.73,.4);
+        if (a.x<.035 && p.y<.52) tint=vec3(.58,.83,.22);
+        if (a.x<.32 && abs(p.y-.5-a.x*.58)+a.x*.37<.15)
+            tint=p.x<.5?vec3(.37,.86,.56):vec3(.77,.93,.28);
+        if(a.x+abs(p.y-.78)<.094) tint=vec3(1.,.78,.29);
     }
     if (id!=5) tint *= .96+.08*n;
     return mix(c,tint,detail);

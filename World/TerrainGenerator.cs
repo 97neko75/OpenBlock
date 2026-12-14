@@ -2,7 +2,7 @@ namespace OpenBlock.World;
 
 internal static class TerrainGenerator
 {
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
     private const int TreeCellSize = 9;
     private const int TreeCanopyRadius = 2;
 
@@ -20,7 +20,7 @@ internal static class TerrainGenerator
 
         int surfaceY = GetSurfaceHeight(worldX, worldZ, seed);
         Biome biome = GetBiome(worldX, worldZ, surfaceY, seed);
-        BlockType terrain = GetTerrainBlock(worldX, y, worldZ, surfaceY, biome, seed);
+        BlockType terrain = GetTerrainBlock(worldX, y, worldZ, surfaceY, biome, seed, generatorVersion);
         return terrain == BlockType.Air ? GetTreeBlockAt(worldX, y, worldZ, seed) : terrain;
     }
 
@@ -28,10 +28,10 @@ internal static class TerrainGenerator
     {
         return generatorVersion == 1
             ? GenerateLegacyChunk(position, seed)
-            : GenerateCurrentChunk(position, seed);
+            : GenerateCurrentChunk(position, seed, generatorVersion);
     }
 
-    private static VoxelChunk GenerateCurrentChunk(ChunkPosition position, long seed)
+    private static VoxelChunk GenerateCurrentChunk(ChunkPosition position, long seed, int generatorVersion)
     {
         var chunk = new VoxelChunk(position);
         int originX = position.X * VoxelChunk.Size;
@@ -48,7 +48,7 @@ internal static class TerrainGenerator
 
                 for (int y = 0; y <= surfaceY; y++)
                 {
-                    BlockType block = GetTerrainBlock(worldX, y, worldZ, surfaceY, biome, seed);
+                    BlockType block = GetTerrainBlock(worldX, y, worldZ, surfaceY, biome, seed, generatorVersion);
                     if (block != BlockType.Air)
                     {
                         chunk.SetBlock(x, y, z, block);
@@ -131,7 +131,7 @@ internal static class TerrainGenerator
         return Math.Clamp(height, 5, VoxelChunk.Height - 2);
     }
 
-    private static BlockType GetTerrainBlock(int x, int y, int z, int surfaceY, Biome biome, long seed)
+    private static BlockType GetTerrainBlock(int x, int y, int z, int surfaceY, Biome biome, long seed, int version)
     {
         if (y == 0)
         {
@@ -165,6 +165,10 @@ internal static class TerrainGenerator
             return sandySubsoil ? BlockType.Sand : BlockType.Dirt;
         }
 
+        // Continuous world coordinates keep the sloped seams intact across chunk borders.
+        if (version >= 3 && y is >= 3 and <= 24 &&
+            ValueNoise.Sample3D(x * .23f, y * .31f + x * .08f, z * .23f, seed + 80357) > .61f)
+            return BlockType.Lumen;
         return BlockType.Stone;
     }
 

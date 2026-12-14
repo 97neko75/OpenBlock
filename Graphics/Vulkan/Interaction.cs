@@ -1,4 +1,5 @@
 using OpenBlock.World;
+using OpenBlock.Mods;
 using Silk.NET.Input;
 
 namespace OpenBlock.Graphics.Vulkan;
@@ -8,9 +9,9 @@ internal sealed unsafe partial class VulkanVoxelRenderer
     private static readonly Key[] SlotKeys =
     [
         Key.Number1, Key.Number2, Key.Number3, Key.Number4, Key.Number5, Key.Number6,
-        Key.Number7, Key.Number8, Key.Number9, Key.Number0, Key.Minus, Key.Equal
+        Key.Number7, Key.Number8, Key.Number9
     ];
-    private bool _workshop, _dirty;
+    private bool _packOpen, _dirty;
     private int _recipe;
     private string? _notice;
     private double _noticeTime, _saveTime, _repeat;
@@ -68,58 +69,81 @@ internal sealed unsafe partial class VulkanVoxelRenderer
     private void OnKeyDown(IKeyboard keyboard, Key key, int code)
     {
         if (!_pressed.Add(key)) return;
-        if (key == Key.F1 && !_workshop) { _hideHud = !_hideHud; UpdateOverlayVertices(); return; }
         if (key == Key.F5) { SaveNow(); return; }
-        if (key == Key.E || (_workshop && key == Key.Escape))
+        if (_survey != null)
         {
-            ToggleWorkshop();
+            if (key == Key.M || key == Key.Escape) ToggleSurvey();
             return;
         }
+        if (key == Key.M && !_packOpen) { ToggleSurvey(); return; }
+        if (key == Key.F1 && !_packOpen) { _hideHud = !_hideHud; UpdateOverlayVertices(); return; }
+        if (key == Key.E || (_packOpen && key == Key.Escape)) { ToggleBackpack(); return; }
         if (key == Key.Escape) { CancelActions(); ReleaseCursor(); return; }
 
         int slot = Array.IndexOf(SlotKeys, key);
-        if (!_workshop)
+        if (_packOpen)
         {
-            if (_cursorCaptured && slot >= 0) Select(slot);
+            if (_dragButton != null) return;
+            if (slot >= 0 && !_world.Inventory.Carried.IsEmpty)
+            {
+                if (_world.Inventory.DropInto(slot, false)) InventoryChanged();
+                else Notify("NO SPACE");
+                _lastPickup = -1;
+                return;
+            }
+            if (slot >= 0 && IsSlot(_hover))
+            {
+                if (_world.Inventory.SwapWithHotbar(_hover, slot)) InventoryChanged();
+                return;
+            }
+            if (_crate != null) return;
+            if ((uint)slot < Recipe.Book.Count) ChooseRecipe(slot);
+            if (key == Key.Up) ChooseRecipe(_recipe - 1);
+            if (key == Key.Down) ChooseRecipe(_recipe + 1);
+            if (key == Key.Enter) Craft(ShiftDown);
             return;
         }
-        if ((uint)slot < Recipe.Book.Count) ChooseRecipe(slot);
-        if (key == Key.Up) ChooseRecipe(_recipe - 1);
-        if (key == Key.Down) ChooseRecipe(_recipe + 1);
-        if (key != Key.Enter) return;
-        Craft(keyboard.IsKeyPressed(Key.ShiftLeft) || keyboard.IsKeyPressed(Key.ShiftRight));
+        if (!_cursorCaptured) return;
+        if (slot >= 0) Select(slot);
+        if (key == Key.G) Equip(BlockType.Lumen);
+        if (key == Key.L) Equip(BlockType.Lantern);
+        if (key == Key.Q) Scan();
+        if (key == Key.B) CycleBuild();
+        if (key == Key.P) UseNursery();
+        if (key == Key.Z) UndoBuild();
+        if (key == Key.R || key == Key.T) UseLantern(key == Key.T);
+        if (key == Key.F3) { _coordinates = !_coordinates; UpdateOverlayVertices(); }
+        if (key is Key.F6 or Key.F7 or Key.F8 or Key.F9 or Key.F10 or Key.F11 or Key.F12)
+            _mods.InvokeKey(key.ToString());
     }
 
-    private void ToggleWorkshop()
+    private bool ShiftDown => _keyboard.IsKeyPressed(Key.ShiftLeft) || _keyboard.IsKeyPressed(Key.ShiftRight);
+
+    private void Equip(BlockType block)
     {
-        _hover = -1;
-        _workshop = !_workshop;
-        CancelActions();
-        if (_workshop) ReleaseCursor();
-        else CaptureCursor();
-        Notify(null);
+        if (block == BlockType.Air) return;
+        if (_world.Inventory.Equip(block)) InventoryChanged();
+        else Notify($"NO {block} IN PACK");
     }
 
     private void Craft(bool all)
     {
+        var bag = _world.Inventory;
+        if (!bag.Carried.IsEmpty) { Notify("PLACE HELD STACK FIRST"); return; }
         Recipe recipe = Recipe.Book[_recipe];
-        int made = _world.Inventory.Craft(_recipe, all);
-        if (made > 0)
-        {
-            _dirty = true;
-            Notify($"+{made} {recipe.Output}");
-        }
-        else Notify(_world.Inventory.GetCount(recipe.Output) + recipe.Yield > PlayerInventory.MaximumStackSize
-            ? "OUTPUT FULL" : "NEED MATERIALS");
+        int made = bag.Craft(_recipe, all);
+        if (made > 0) InventoryChanged($"+{made} {recipe.Output}");
+        else Notify(bag.Preview(recipe).HasMaterials ? "NEED SPACE" : "NEED MATERIALS");
     }
 
     private void OnScroll(IMouse mouse, ScrollWheel wheel)
     {
         if (wheel.Y == 0) return;
         int step = -Math.Sign(wheel.Y);
-        if (_workshop) ChooseRecipe(_recipe + step);
+        if (_crate != null) return;
+        if (_packOpen) ChooseRecipe(_recipe + step);
         else if (_cursorCaptured)
-            Select((_world.Inventory.SelectedSlot + PlayerInventory.SlotCount + step) % PlayerInventory.SlotCount);
+            Select((_world.Inventory.SelectedSlot + PlayerInventory.HotbarSize + step) % PlayerInventory.HotbarSize);
     }
 
     private void CancelActions()
@@ -132,27 +156,27 @@ internal sealed unsafe partial class VulkanVoxelRenderer
     {
         if (focused) return;
         _pressed.Clear();
+        if (_packOpen) EndPackGesture();
         CancelActions();
         ReleaseCursor();
     }
 
     private void OnMouseDown(IMouse mouse, MouseButton button)
     {
-        if (_workshop)
+        if (_survey != null)
         {
-            if (button != MouseButton.Left) return;
-            int hitId = Hit(mouse.Position);
-            if (hitId == 12) ToggleWorkshop();
-            else if (hitId is 10 or 11) Craft(hitId == 11);
-            else if (hitId >= 0) ChooseRecipe(hitId);
+            SurveyClick(mouse.Position, button);
+            return;
+        }
+        if (_packOpen)
+        {
+            PackMouseDown(mouse.Position, button);
             return;
         }
         if (!_cursorCaptured) { CaptureCursor(); return; }
         if (button == MouseButton.Middle && TryRaycast(6f, out BlockHit hit))
         {
-            BlockType target = _world.GetBlock(hit.X, hit.Y, hit.Z);
-            for (int i = 0; i < PlayerInventory.SlotCount; i++)
-                if (PlayerInventory.GetBlockType(i) == target) Select(i);
+            Equip(PlayerInventory.GetDrop(_world.GetBlock(hit.X, hit.Y, hit.Z)));
             return;
         }
         if (button is not (MouseButton.Left or MouseButton.Right)) return;
@@ -164,6 +188,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer
 
     private void OnMouseUp(IMouse mouse, MouseButton button)
     {
+        if (_packOpen) PackMouseUp(mouse.Position, button);
         if (_held == button) _held = null;
     }
 

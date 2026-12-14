@@ -3,6 +3,7 @@ using Silk.NET.Input;
 using Silk.NET.Windowing;
 using OpenBlock.World;
 using OpenBlock.Graphics.Vulkan;
+using OpenBlock.Mods;
 
 namespace OpenBlock.Graphics;
 
@@ -34,13 +35,22 @@ public static class OpenBlockGame
 
         Console.WriteLine("Controls: WASD move, mouse look, F toggles Fly/Walk. Fly: Space/Ctrl rise or descend; Walk: Space jumps/swims.");
         Console.WriteLine("Shift moves faster. Walking mode has gravity and block collision.");
-        Console.WriteLine("Blocks: left click breaks and collects; right click places from your stack. Hold to repeat. Wheel or 1-9, 0, -, = selects a stack.");
-        Console.WriteLine("F1 toggles HUD. E opens the workshop. Choose with arrows or 1-4. Enter makes one batch, Shift+Enter makes all.");
+        Console.WriteLine("Hold Space to surface, then keep holding it and swim toward a low bank to jump out. Tap Space again at the surface to jump in place.");
+        Console.WriteLine("Left click collects. Right click places. Wheel or 1-9 selects a hotbar slot. F1 toggles HUD. F3 shows coordinates.");
+        Console.WriteLine("E opens your backpack and workshop. Left click moves stacks. Right click splits or places one. Shift+click transfers.");
+        Console.WriteLine("Hover a slot and press 1-9 to swap. Click a recipe or use the wheel. Enter makes one batch, Shift+Enter makes all.");
+        Console.WriteLine("B cycles building modes. Z undoes the latest batch. Right click a crate to open it. Shift+right click builds against it.");
+        Console.WriteLine("Make a nursery in recipe 8. P checks or harvests it. Shift+P toggles automatic harvest into a neighboring crate.");
+        Console.WriteLine("Q scans nearby lumen. G selects lumen. L selects lanterns. Aim at a placed lantern and press R to mark home or T to rest.");
+        Console.WriteLine("M opens a surface map. Left click to mark a destination, right click to clear. Press M or Esc to return.");
         Console.WriteLine("Middle click selects the targeted material. F5 saves. Changes autosave every 30 seconds.");
-        Console.WriteLine("Each stack holds up to 64 blocks. New worlds start with a small supply; the hotbar shows current counts.");
+        Console.WriteLine("9 hotbar slots and 27 backpack slots. Up to 64 per stack. Gather materials to start.");
         Console.WriteLine("Press Esc to release the mouse; click the window to capture it again.");
+        Console.WriteLine("Mods load from Mods/*.dll or Mods/<mod-id>/mod.json; F6-F12 are available for mod key bindings.");
 
-        using var renderer = new VulkanVoxelRenderer(window, world, input.Keyboards[0], input.Mice[0]);
+        using var mods = new ModLoader();
+        using var renderer = new VulkanVoxelRenderer(window, world, input.Keyboards[0], input.Mice[0], mods);
+        renderer.LoadMods(mods);
         window.Update += renderer.Update;
         window.Render += renderer.Render;
         window.Run();
