@@ -2,7 +2,7 @@ namespace OpenBlock.World;
 
 internal static class TerrainGenerator
 {
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
     private const int TreeCellSize = 9;
     private const int TreeCanopyRadius = 2;
 
@@ -18,10 +18,10 @@ internal static class TerrainGenerator
             return GetLegacyBaseBlock(worldX, y, worldZ, seed);
         }
 
-        int surfaceY = GetSurfaceHeight(worldX, worldZ, seed);
+        int surfaceY = GetSurfaceHeight(worldX, worldZ, seed,generatorVersion);
         Biome biome = GetBiome(worldX, worldZ, surfaceY, seed);
         BlockType terrain = GetTerrainBlock(worldX, y, worldZ, surfaceY, biome, seed, generatorVersion);
-        return terrain == BlockType.Air ? GetTreeBlockAt(worldX, y, worldZ, seed) : terrain;
+        return terrain == BlockType.Air ? GetTreeBlockAt(worldX, y, worldZ, seed,generatorVersion) : terrain;
     }
 
     public static VoxelChunk GenerateChunk(ChunkPosition position, long seed, int generatorVersion)
@@ -43,7 +43,7 @@ internal static class TerrainGenerator
             {
                 int worldX = originX + x;
                 int worldZ = originZ + z;
-                int surfaceY = GetSurfaceHeight(worldX, worldZ, seed);
+                int surfaceY = GetSurfaceHeight(worldX, worldZ, seed,generatorVersion);
                 Biome biome = GetBiome(worldX, worldZ, surfaceY, seed);
 
                 for (int y = 0; y <= surfaceY; y++)
@@ -62,7 +62,7 @@ internal static class TerrainGenerator
             }
         }
 
-        GenerateTrees(chunk, originX, originZ, seed);
+        GenerateTrees(chunk, originX, originZ, seed,generatorVersion);
         return chunk;
     }
 
@@ -148,6 +148,19 @@ internal static class TerrainGenerator
             return BlockType.Air;
         }
 
+        if (version >= 4)
+        {
+            float erosion = ValueNoise.Sample(x * .013f, z * .013f, seed + 6219);
+            if (y == surfaceY && biome == Biome.Shore && erosion < -.22f) return BlockType.Clay;
+            if (y == surfaceY && biome == Biome.Mountains && erosion > .3f) return BlockType.Chalk;
+            if (y < surfaceY-3 && y > 1)
+            {
+                float seam = ValueNoise.Sample3D(x*.17f, y*.28f, z*.17f, seed+19777);
+                if (seam > .58f) return BlockType.Copper;
+                if (seam < -.59f) return BlockType.Gravel;
+                if (y < 7 && erosion < 0) return BlockType.Basalt;
+            }
+        }
         if (y == surfaceY)
         {
             return biome switch
@@ -172,7 +185,14 @@ internal static class TerrainGenerator
         return BlockType.Stone;
     }
 
-    private static int GetSurfaceHeight(int x, int z, long seed)
+    internal static (string Name, int Height) Survey(VoxelWorld world, int x, int z)
+    {
+        if (world.GenerationVersion == 1) return ("LEGACY",GetLegacySurfaceHeight(x,z,world.Seed));
+        int height = GetSurfaceHeight(x,z,world.Seed,world.GenerationVersion);
+        return (GetBiome(x,z,height,world.Seed).ToString().ToUpperInvariant(),height);
+    }
+
+    private static int GetSurfaceHeight(int x, int z, long seed,int version)
     {
         float broad = ValueNoise.Sample(x * 0.018f, z * 0.018f, seed);
         float detail = ValueNoise.Sample(x * 0.052f, z * 0.052f, seed + 7919);
@@ -184,6 +204,13 @@ internal static class TerrainGenerator
             height += (broad - 0.42f) * 26f;
         }
 
+        if (version>=4)
+        {
+            float bend=ValueNoise.Sample(x*.009f,z*.009f,seed+613)*.34f;
+            float river=MathF.Abs(ValueNoise.Sample(x*.006f+bend,z*.006f-bend,seed+7799));
+            float bank=Math.Clamp((.075f-river)*17f,0,1);
+            height+=(Math.Min(height,15f)-height)*bank*bank*(3-2*bank);
+        }
         return Math.Clamp((int)MathF.Round(height), 5, VoxelChunk.Height - 2);
     }
 
@@ -216,7 +243,7 @@ internal static class TerrainGenerator
         return MathF.Abs(broad + detail * 0.30f) < 0.105f;
     }
 
-    private static void GenerateTrees(VoxelChunk chunk, int originX, int originZ, long seed)
+    private static void GenerateTrees(VoxelChunk chunk, int originX, int originZ, long seed,int version)
     {
         int firstCellX = FloorDiv(originX - TreeCanopyRadius, TreeCellSize);
         int lastCellX = FloorDiv(originX + VoxelChunk.Size - 1 + TreeCanopyRadius, TreeCellSize);
@@ -227,7 +254,7 @@ internal static class TerrainGenerator
         {
             for (int cellX = firstCellX; cellX <= lastCellX; cellX++)
             {
-                if (!TryGetTree(cellX, cellZ, seed, out Tree tree))
+                if (!TryGetTree(cellX, cellZ, seed, version, out Tree tree))
                 {
                     continue;
                 }
@@ -237,13 +264,13 @@ internal static class TerrainGenerator
         }
     }
 
-    private static bool TryGetTree(int cellX, int cellZ, long seed, out Tree tree)
+    private static bool TryGetTree(int cellX, int cellZ, long seed,int version, out Tree tree)
     {
         float offsetXNoise = ValueNoise.Sample(cellX * 1.37f, cellZ * 1.37f, seed + 401);
         float offsetZNoise = ValueNoise.Sample(cellX * 1.37f, cellZ * 1.37f, seed + 809);
         int x = cellX * TreeCellSize + 2 + (int)((offsetXNoise + 1f) * 1.5f);
         int z = cellZ * TreeCellSize + 2 + (int)((offsetZNoise + 1f) * 1.5f);
-        int surfaceY = GetSurfaceHeight(x, z, seed);
+        int surfaceY = GetSurfaceHeight(x, z, seed,version);
         float treeChance = ValueNoise.Sample(cellX * 2.11f, cellZ * 2.11f, seed + 1201);
 
         if (GetBiome(x, z, surfaceY, seed) != Biome.Forest || surfaceY <= VoxelWorld.SeaLevel + 1 || treeChance < -0.35f)
@@ -283,7 +310,7 @@ internal static class TerrainGenerator
         }
     }
 
-    private static BlockType GetTreeBlockAt(int x, int y, int z, long seed)
+    private static BlockType GetTreeBlockAt(int x, int y, int z, long seed,int version)
     {
         bool hasLeaves = false;
         int firstCellX = FloorDiv(x - TreeCanopyRadius, TreeCellSize);
@@ -295,7 +322,7 @@ internal static class TerrainGenerator
         {
             for (int cellX = firstCellX; cellX <= lastCellX; cellX++)
             {
-                if (!TryGetTree(cellX, cellZ, seed, out Tree tree))
+                if (!TryGetTree(cellX, cellZ, seed, version, out Tree tree))
                 {
                     continue;
                 }

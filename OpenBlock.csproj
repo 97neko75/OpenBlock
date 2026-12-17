@@ -25,8 +25,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="Tests/**/*.cs" />
+    <Compile Remove="Tests/**/*.cs;Server/**/*.cs;World/**/*.cs" />
+    <ProjectReference Include="World/OpenBlock.World.csproj" />
+    <None Update="data/**/*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Remove="ModExamples/**/*.cs" />
+    <InternalsVisibleTo Include="OpenBlock.Integration" />
     <None Update="Graphics\Shaders\*.spv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

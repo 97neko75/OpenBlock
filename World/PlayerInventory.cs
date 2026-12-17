@@ -23,8 +23,23 @@ public sealed partial class PlayerInventory
     public BlockType SelectedBlock => _slots[SelectedSlot].Block;
     public int SelectedCount => _slots[SelectedSlot].Count;
 
+    internal static bool Stackable(BlockType block) => block != BlockType.Air && GetDrop(block)==block;
+
+    internal bool ChooseCreative(BlockType block)
+    {
+        if (!Stackable(block) || !Carried.IsEmpty) return false;
+        _slots[SelectedSlot]=new(block,MaximumStackSize);
+        return true;
+    }
+
     public static BlockType GetDrop(BlockType block) =>
-        block is BlockType.Air or BlockType.Bedrock || !Enum.IsDefined(block) ? BlockType.Air : block;
+        block switch
+        {
+            BlockType.Air or BlockType.Bedrock or BlockType.Flow => BlockType.Air,
+            BlockType.Lit => BlockType.Lamp,
+            BlockType.Active => BlockType.Switch,
+            _ => Materials.Known(block) ? block : BlockType.Air
+        };
 
     public int GetCount(BlockType block)
     {
@@ -43,7 +58,7 @@ public sealed partial class PlayerInventory
 
     public bool Equip(BlockType block)
     {
-        if (!Carried.IsEmpty || GetDrop(block) == BlockType.Air) return false;
+        if (!Carried.IsEmpty || (GetDrop(block) != block || block == BlockType.Air)) return false;
         if (SelectedBlock == block) return true;
         int free = -1;
         for (int i = 0; i < SlotCount; i++)
@@ -82,7 +97,7 @@ public sealed partial class PlayerInventory
     }
 
     public bool CanAdd(BlockType block, int amount = 1) =>
-        Carried.IsEmpty && amount > 0 && GetDrop(block) != BlockType.Air && Capacity(_slots, block) >= amount;
+        Carried.IsEmpty && amount > 0 && GetDrop(block) == block && block != BlockType.Air && Capacity(_slots, block) >= amount;
 
     public bool TryAdd(BlockType block, int amount = 1)
     {
@@ -148,7 +163,7 @@ public sealed partial class PlayerInventory
         {
             var item = items[i];
             if (item == default) continue;
-            if (item.Count is < 1 or > MaximumStackSize || GetDrop(item.Block) == BlockType.Air)
+            if (item.Count is < 1 or > MaximumStackSize || !Stackable(item.Block))
                 throw new InvalidDataException($"Invalid item in inventory slot {i}.");
             bag._slots[i] = item;
         }

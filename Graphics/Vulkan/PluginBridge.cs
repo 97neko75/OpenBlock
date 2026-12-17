@@ -8,21 +8,33 @@ internal sealed unsafe partial class VulkanVoxelRenderer
     private void OnPluginWorldBlockChanged(BlockPosition p,BlockType before,BlockType after)=>
         _mods.BlockChanged(new(p.X,p.Y,p.Z,(ModBlock)before,(ModBlock)after));
 
-    internal void LoadMods(ModLoader mods) => mods.LoadAll(
-        Path.Combine(AppContext.BaseDirectory,"Mods"),
-        _world.Seed,
-        Notify,
-        (x,y,z)=>(ModBlock)_world.GetBlock(x,y,z),
-        SetPluginBlock,
-        ()=>new(_cameraPosition.X,_cameraPosition.Y,_cameraPosition.Z,_cameraYaw,_cameraPitch,_isFlying));
+    private readonly List<BlockPosition> _modEdits = new();
 
-    private bool SetPluginBlock(int x,int y,int z,ModBlock block)
+    internal void LoadMods(bool enabled)
     {
-        if(!Enum.IsDefined(block)) return false;
-        var type=(BlockType)block;
-        if(!_world.SetBlock(x,y,z,type)) return false;
-        RefreshBlock(x,z);
-        _dirty=true;
-        return true;
+        _mods.LoadAll(Path.Combine(AppContext.BaseDirectory,"Mods"), new(
+            _world, msg => Notify(msg),
+            () => new(_cameraPosition.X,_cameraPosition.Y,_cameraPosition.Z,_cameraYaw,_cameraPitch,_isFlying),
+            () => TryRaycast(6,out var hit) ? new ModTarget(new(hit.X,hit.Y,hit.Z),
+                new(hit.PlaceX,hit.PlaceY,hit.PlaceZ),(ModBlock)_world.GetBlock(hit.X,hit.Y,hit.Z)) : null,
+            WouldIntersectPlayer, p => { _modEdits.Add(p); _dirty = true; },
+            () => { _dirty = true; UpdateOverlayVertices(); }, () => _echo = null),enabled);
+        FlushMods();
+    }
+
+    private void FlushMods()
+    {
+        _mods.Flush();
+        if (_modEdits.Count != 0)
+        {
+            RefreshBatch(_modEdits.ToArray());
+            _modEdits.Clear();
+            UpdateOverlayVertices();
+        }
+        if (_bookRevision == Recipe.Revision) return;
+        _bookRevision = Recipe.Revision;
+        _recipe = 0;
+        _gridOpen = false;
+        UpdateOverlayVertices();
     }
 }

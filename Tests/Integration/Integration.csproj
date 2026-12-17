@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>OpenBlock.Integration</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../OpenBlock.csproj"/>
+    <ProjectReference Include="../../ModExamples/HelloMod/HelloMod.csproj;../../ModExamples/TrailGuild/TrailGuild.csproj;../../ModExamples/FieldNotes/FieldNotes.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Target Name="StageMods" AfterTargets="Build">
+    <ItemGroup>
+      <Examples Include="../../ModExamples/HelloMod/bin/$(Configuration)/net10.0/HelloMod.dll;../../ModExamples/TrailGuild/bin/$(Configuration)/net10.0/TrailGuild.dll;../../ModExamples/FieldNotes/bin/$(Configuration)/net10.0/FieldNotes.dll"/>
+    </ItemGroup>
+    <Copy SourceFiles="@(Examples)" DestinationFolder="$(TargetDir)Examples"/>
+  </Target>
+</Project>

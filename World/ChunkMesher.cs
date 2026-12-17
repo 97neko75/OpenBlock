@@ -4,7 +4,7 @@ namespace OpenBlock.World;
 
 public static class ChunkMesher
 {
-    private static readonly Face[] Faces =
+    internal static readonly Face[] Faces =
     [
         new(0, 1, 0, 1.00f,
         [new(0, 1, 0), new(0, 1, 1), new(1, 1, 1), new(1, 1, 0)]),
@@ -34,8 +34,13 @@ public static class ChunkMesher
         int originX = position.X * VoxelChunk.Size;
         int originZ = position.Z * VoxelChunk.Size;
 
-        for (int y = 0; y < VoxelChunk.Height; y++)
+        for (int y = 0; y < chunk.UsedHeight; y++)
         {
+            if (y % VoxelChunk.Size == 0 && !chunk.HasSection(y))
+            {
+                y += VoxelChunk.Size - 1;
+                continue;
+            }
             for (int z = 0; z < VoxelChunk.Size; z++)
             {
                 for (int x = 0; x < VoxelChunk.Size; x++)
@@ -91,9 +96,9 @@ public static class ChunkMesher
             return true;
         }
 
-        if (block == BlockType.Water)
+        if (block is BlockType.Water or BlockType.Flow)
         {
-            return neighbor != BlockType.Water && !BlockCatalog.Get(neighbor).IsOpaque;
+            return neighbor is not (BlockType.Water or BlockType.Flow) && !BlockCatalog.Get(neighbor).IsOpaque;
         }
 
         return !BlockCatalog.Get(neighbor).IsOpaque;
@@ -143,5 +148,5 @@ public static class ChunkMesher
         indices.Add(firstVertex + ((offset + 3) % 4));
     }
 
-    private sealed record Face(int Dx, int Dy, int Dz, float Shade, Vector3[] Corners);
+    internal sealed record Face(int Dx, int Dy, int Dz, float Shade, Vector3[] Corners);
 }

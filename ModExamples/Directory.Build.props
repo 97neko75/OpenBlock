@@ -1,0 +1,26 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+  <!-- The binary distribution contains a reference-only assembly for mod authors. -->
+  <PropertyGroup Condition="Exists('$(MSBuildThisFileDirectory)../ref/OpenBlock.dll')">
+    <OpenBlockAssembly Condition="'$(OpenBlockAssembly)'==''">$(MSBuildThisFileDirectory)../ref/OpenBlock.dll</OpenBlockAssembly>
+    <ModFolder Condition="'$(ModFolder)'==''">$(MSBuildThisFileDirectory)../../Mods</ModFolder>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../OpenBlock.csproj" Private="false" ExcludeAssets="runtime" Condition="'$(OpenBlockAssembly)'==''"/>
+    <Reference Include="OpenBlock" HintPath="$(OpenBlockAssembly)" Private="false" Condition="'$(OpenBlockAssembly)'!=''"/>
+  </ItemGroup>
+  <Target Name="InstallExample" AfterTargets="Build" Condition="'$(InstallMod)'=='true'">
+    <PropertyGroup>
+      <ModFolder Condition="'$(ModFolder)'==''">$(MSBuildThisFileDirectory)../bin/$(Configuration)/net10.0/Mods</ModFolder>
+    </PropertyGroup>
+    <ItemGroup>
+      <Files Include="$(TargetPath);$(TargetDir)$(TargetName).deps.json;$(MSBuildProjectDirectory)/mod.json"/>
+    </ItemGroup>
+    <Copy SourceFiles="@(Files)" DestinationFolder="$(ModFolder)/$(TargetName)"/>
+  </Target>
+</Project>

@@ -1,0 +1,36 @@
+<Project DefaultTargets="Package">
+  <PropertyGroup>
+    <Root>$(MSBuildThisFileDirectory)..</Root>
+    <Stage>$(Root)/bin/distribution</Stage>
+    <Client>$(Stage)/OpenBlock</Client>
+    <Server>$(Stage)/OpenBlock.Server</Server>
+  </PropertyGroup>
+  <Target Name="Check">
+    <Exec WorkingDirectory="$(Root)" Command="dotnet build eng/OpenBlock.slnx -m:1 -c Release" />
+    <Exec WorkingDirectory="$(Root)" Command="dotnet run --project Tests/Inventory -c Release --no-build" />
+    <Exec WorkingDirectory="$(Root)" Command="dotnet run --project Tests/Movement.csproj -c Release --no-build" />
+    <Exec WorkingDirectory="$(Root)" Command="dotnet run --project Tests/Integration -c Release --no-build"
+          ConsoleToMSBuild="true" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true">
+      <Output TaskParameter="ConsoleOutput" ItemName="IntegrationLog" />
+      <Output TaskParameter="ExitCode" PropertyName="IntegrationExit" />
+    </Exec>
+    <WriteLinesToFile File="$(Root)/bin/integration.log" Lines="@(IntegrationLog)" Overwrite="true" Encoding="UTF-8" />
+    <Error Condition="'$(IntegrationExit)' != '0'" Text="Integration failed ($(IntegrationExit)). See bin/integration.log%0A@(IntegrationLog, '%0A')" />
+    <Exec WorkingDirectory="$(Root)" Command="dotnet run --project Server -c Release --no-build -- --self-test" />
+  </Target>
+  <Target Name="Package" DependsOnTargets="Check">
+    <Exec WorkingDirectory="$(Root)" Command="dotnet publish OpenBlock.csproj -c Release -p:PublishProfile=Windows-x64 -o &quot;$(Client)&quot;" />
+    <Exec WorkingDirectory="$(Root)" Command="dotnet publish Server/OpenBlock.Server.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=embedded -o &quot;$(Server)&quot;" />
+    <Exec WorkingDirectory="$(Root)" Command="dotnet build ModExamples/Install.proj -c Release -m:1 -p:ModFolder=&quot;$(Client)/Mods&quot;" />
+    <ItemGroup>
+      <Example Include="$(Root)/ModExamples/**/*" Exclude="$(Root)/ModExamples/**/obj/**/*;$(Root)/ModExamples/**/bin/**/*" />
+      <Ref Include="$(Root)/obj/Release/net10.0/ref/OpenBlock.dll;$(Root)/World/obj/Release/net10.0/ref/OpenBlock.World.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(Example)" DestinationFiles="@(Example->'$(Client)/ModKit/Examples/%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Copy SourceFiles="@(Ref)" DestinationFolder="$(Client)/ModKit/ref" />
+    <Copy SourceFiles="$(Root)/Mods/API.md;$(Root)/Mods/IOpenBlockPlugin.cs" DestinationFolder="$(Client)/ModKit" />
+    <Copy SourceFiles="$(Root)/README.md" DestinationFolder="$(Client)" />
+    <Copy SourceFiles="$(Root)/Server/README.md" DestinationFolder="$(Server)" />
+    <Move SourceFiles="$(Client)/OpenBlock.World.pdb" DestinationFolder="$(Client)/symbols" Condition="Exists('$(Client)/OpenBlock.World.pdb')" />
+  </Target>
+</Project>

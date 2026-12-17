@@ -1,0 +1,9 @@
+{
+  "id": "field-notes",
+  "name": "Field Notes",
+  "version": "1.0.0",
+  "gameVersion": "0.8",
+  "apiVersion": 4,
+  "assembly": "FieldNotes.dll",
+  "enabled": true
+}

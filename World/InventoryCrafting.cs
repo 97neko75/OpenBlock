@@ -5,23 +5,27 @@ public readonly record struct CraftPreview(bool HasMaterials, bool CanMakeOne, i
 public sealed partial class PlayerInventory
 {
     // Spend small stacks first to free space. For equal stacks prefer backpack slots.
+    private static bool SpendSmallest(Span<ItemStack> items, BlockType block, int need)
+    {
+        while (need > 0)
+        {
+            int index = -1;
+            for (int i = items.Length - 1; i >= 0; i--)
+                if (items[i].Block == block && (index < 0 || items[i].Count < items[index].Count))
+                    index = i;
+            if (index < 0) return false;
+            int used = Math.Min(need, items[index].Count);
+            items[index] = items[index].Remove(used);
+            need -= used;
+        }
+        return true;
+    }
+
     private static void Spend(Span<ItemStack> items, Recipe recipe, int batches)
     {
         foreach (Ingredient cost in recipe.Costs)
-        {
-            int need = cost.Quantity * batches;
-            while (need > 0)
-            {
-                int index = -1;
-                for (int i = items.Length - 1; i >= 0; i--)
-                    if (items[i].Block == cost.Block && (index < 0 || items[i].Count < items[index].Count))
-                        index = i;
-                if (index < 0) throw new InvalidOperationException("Missing recipe inputs.");
-                int used = Math.Min(need, items[index].Count);
-                items[index] = items[index].Remove(used);
-                need -= used;
-            }
-        }
+            if (!SpendSmallest(items,cost.Block,cost.Quantity*batches))
+                throw new InvalidOperationException("Missing recipe inputs.");
     }
 
     public CraftPreview Preview(Recipe recipe)

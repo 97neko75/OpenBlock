@@ -1,0 +1,263 @@
+{
+  "Id": "valley",
+  "Colors": {
+    "Wire": "BC7240",
+    "Lit": "69FFE0",
+    "Sprout": "82D447"
+  },
+  "Recipes": [
+    {
+      "Name": "Fruit garden",
+      "Output": "Sprout",
+      "Quantity": 2,
+      "Costs": {
+        "Leaves": 2,
+        "Dirt": 1
+      }
+    },
+    {
+      "Name": "Irrigation spring",
+      "Output": "Spring",
+      "Quantity": 1,
+      "Costs": {
+        "Stone": 3,
+        "Water": 1
+      }
+    },
+    {
+      "Name": "Signal switch",
+      "Output": "Switch",
+      "Quantity": 1,
+      "Costs": {
+        "Boards": 1,
+        "Stone": 1
+      }
+    },
+    {
+      "Name": "Copper line",
+      "Output": "Wire",
+      "Quantity": 8,
+      "Costs": {
+        "Copper": 1,
+        "Stone": 1
+      }
+    },
+    {
+      "Name": "Signal light",
+      "Output": "Lamp",
+      "Quantity": 2,
+      "Costs": {
+        "Lumen": 1,
+        "Boards": 1
+      }
+    },
+    {
+      "Name": "Fruit mill",
+      "Output": "Mill",
+      "Quantity": 1,
+      "Costs": {
+        "Boards": 3,
+        "Slate": 2
+      }
+    },
+    {
+      "Name": "Copper casting",
+      "Output": "Copper",
+      "Quantity": 1,
+      "Costs": {
+        "Stone": 4,
+        "Slate": 2
+      }
+    },
+    {
+      "Name": "Bake loaf",
+      "Output": "Bread",
+      "Quantity": 1,
+      "Costs": {
+        "Fruit": 3
+      }
+    },
+    {
+      "Name": "Chalk bricks",
+      "Output": "Chalk",
+      "Quantity": 4,
+      "Costs": {
+        "Stone": 2,
+        "Sand": 2
+      }
+    },
+    {
+      "Name": "Basalt tiles",
+      "Output": "Basalt",
+      "Quantity": 2,
+      "Costs": {
+        "Stone": 1,
+        "Slate": 1
+      }
+    },
+    {
+      "Name": "Clay bank",
+      "Output": "Clay",
+      "Quantity": 3,
+      "Costs": {
+        "Dirt": 2,
+        "Water": 1
+      }
+    },
+    {
+      "Name": "Loose gravel",
+      "Output": "Gravel",
+      "Quantity": 2,
+      "Costs": {
+        "Sand": 1,
+        "Stone": 1
+      }
+    },
+    {
+      "Name": "Reed Tile",
+      "Output": "valley:reed",
+      "Quantity": 4,
+      "Costs": {
+        "Leaves": 2,
+        "Boards": 1
+      }
+    },
+    {
+      "Name": "Shell Tile",
+      "Output": "valley:shell",
+      "Quantity": 4,
+      "Costs": {
+        "Sand": 2,
+        "Boards": 1
+      }
+    },
+    {
+      "Name": "Dusk Tile",
+      "Output": "valley:dusk",
+      "Quantity": 4,
+      "Costs": {
+        "Basalt": 2,
+        "Boards": 1
+      }
+    },
+    {
+      "Name": "Dawn Tile",
+      "Output": "valley:dawn",
+      "Quantity": 4,
+      "Costs": {
+        "Clay": 2,
+        "Boards": 1
+      }
+    },
+    {
+      "Name": "Indigo Tile",
+      "Output": "valley:indigo",
+      "Quantity": 4,
+      "Costs": {
+        "Slate": 2,
+        "Boards": 1
+      }
+    },
+    {
+      "Name": "Mint Tile",
+      "Output": "valley:mint",
+      "Quantity": 4,
+      "Costs": {
+        "Chalk": 2,
+        "Boards": 1
+      }
+    },
+    {
+      "Name": "Field reaper",
+      "Output": "Reaper",
+      "Quantity": 1,
+      "Costs": {
+        "Copper": 2,
+        "Boards": 3,
+        "Wire": 1
+      }
+    },
+    {
+      "Name": "Rain gauge",
+      "Output": "RainGauge",
+      "Quantity": 1,
+      "Costs": {
+        "Copper": 1,
+        "Water": 1,
+        "Wire": 1
+      }
+    },
+    {
+      "Name": "Pulse clock",
+      "Output": "Pulse",
+      "Quantity": 1,
+      "Costs": {
+        "Lumen": 1,
+        "Wire": 2,
+        "Slate": 1
+      }
+    },
+    {
+      "Name": "Shaft drill",
+      "Output": "Drill",
+      "Quantity": 1,
+      "Costs": {
+        "Copper": 4,
+        "Wire": 2,
+        "Stone": 4
+      }
+    },
+    {
+      "Name": "Solar panel",
+      "Output": "Solar",
+      "Quantity": 1,
+      "Costs": {
+        "Copper": 2,
+        "Lumen": 1,
+        "Wire": 1
+      }
+    },
+    {
+      "Name": "Item collector",
+      "Output": "Collector",
+      "Quantity": 1,
+      "Costs": {
+        "Copper": 2,
+        "Wire": 1,
+        "Boards": 3
+      }
+    }
+  ],
+  "Blocks": [
+    {
+      "Id": "reed",
+      "Name": "Reed Tile",
+      "Rgb": 9022567
+    },
+    {
+      "Id": "shell",
+      "Name": "Shell Tile",
+      "Rgb": 15910077
+    },
+    {
+      "Id": "dusk",
+      "Name": "Dusk Tile",
+      "Rgb": 5722745
+    },
+    {
+      "Id": "dawn",
+      "Name": "Dawn Tile",
+      "Rgb": 15505248
+    },
+    {
+      "Id": "indigo",
+      "Name": "Indigo Tile",
+      "Rgb": 5011618
+    },
+    {
+      "Id": "mint",
+      "Name": "Mint Tile",
+      "Rgb": 7458496
+    }
+  ]
+}

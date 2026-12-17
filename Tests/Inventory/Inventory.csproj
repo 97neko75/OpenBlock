@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../World/*.cs" Link="World/%(Filename)%(Extension)" />
+    <None Include="../../data/valley.json" Link="valley.json" CopyToOutputDirectory="PreserveNewest"/>
   </ItemGroup>
 </Project>

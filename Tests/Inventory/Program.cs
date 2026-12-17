@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json;
 using OpenBlock.World;
 using static OpenBlock.World.BlockType;
@@ -77,6 +78,16 @@ Require(crafting.Craft(1,false)==2 && crafting.Craft(4,false)==1 && crafting.Cra
     crafting.GetCount(Lantern)==4 && crafting.GetCount(Slate)==1 && crafting.GetCount(Stone)==0,
     "craft across both sections");
 Require(crafting.TryAdd(Log,65) && crafting.Craft(0,true)==195 && crafting.GetCount(Boards)==195, "multi-stack batch");
+
+var packed = new PlayerInventory();
+packed.TryAdd(Log,128);
+packed.TryAdd(Dirt,34*64);
+packed.TryConsumeSelected(63);
+Require(packed.Exchange([new(Log,3)],[new(Lumen,1)]) && packed.GetCount(Log)==62 &&
+    packed.GetCount(Lumen)==1,"full pack uses the smallest input stack to make room for a reward");
+var afterReward=packed.Snapshot();
+Require(!packed.Exchange([new(Log,10), new(Sand,3)],[new(Slate,1)]) &&
+    afterReward.SequenceEqual(packed.Snapshot()),"failed second cost rolls back the first");
 
 var invalid = new ItemStack[36];
 invalid[0]=new(Stone,65);
@@ -164,8 +175,16 @@ try
     var stored=loaded.OpenCrate(site);
     Require(stored.SequenceEqual(box),"crate save");
     Require(loaded.Inventory.TransferMany(stored,false,false)==100 && loaded.SetBlock(-1,56,16,Air),"take all");
+    var v7=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(storeFile))!;
+    v7["FormatVersion"]=7;
+    foreach(var key in new[]{"Plants","ModData","Drops"}) v7.AsObject().Remove(key);
+    File.WriteAllText(storeFile,v7.ToJsonString());
+    var restored7=WorldSaveStore.LoadOrCreate(depot.Seed);
+    WorldSaveStore.Save(restored7);
+    Require(File.ReadAllText(storeFile+".v7.bak")==v7.ToJsonString() &&
+        WorldSaveStore.LoadOrCreate(depot.Seed).OpenCrate(site).SequenceEqual(box),"v7 preserves stored items");
 }
-finally { File.Delete(storeFile); }
+finally { foreach (string suffix in new[]{"",".bak",".tmp",".v7.bak"}) File.Delete(storeFile+suffix); }
 var blueprint=new BlockPosition[15];
 foreach (var (mode,len) in new[]{(BuildMode.Path,5),(BuildMode.Floor,9),(BuildMode.Wall,15),(BuildMode.Frame,11)})
 foreach(var (x,z) in new[]{(1,0),(-1,0),(0,1),(0,-1)})
@@ -204,10 +223,12 @@ try
     var chest=orchard.OpenCrate(new(16,50,-1));
     Array.Fill(chest,new ItemStack(Stone,64));
     Require(orchard.Harvest(root,true,treeChanges)=="CRATE FULL" && orchard.GetBlock(15,51,-1)==Log,"full crate");
-    Array.Clear(chest);
+    orchard.SetBlock(14,50,-1,Crate);
+    var spare=orchard.OpenCrate(new(14,50,-1));
     orchard.Harvest(root,true,treeChanges);
-    Require(!orchard.Plants[root].Mature && chest.Where(s=>s.Block==Log).Sum(s=>s.Count)==5 &&
-        chest.Where(s=>s.Block==Leaves).Sum(s=>s.Count)==2,"harvest and replant");
+    Require(chest.All(s=>s==new ItemStack(Stone,64)), "do not modify full crate");
+    Require(!orchard.Plants[root].Mature && spare.Where(s=>s.Block==Log).Sum(s=>s.Count)==5 &&
+        spare.Where(s=>s.Block==Leaves).Sum(s=>s.Count)==2,"harvest into spare crate and replant");
 }
 finally {File.Delete(farmFile);}
 
@@ -227,6 +248,75 @@ Require(Cabin.Undo(town,layout),"undo cabin");
 Require(Cabin.Place(town,layout),"refund usable");
 town.SetBlock(0,50,0,Air);
 Require(!Cabin.Undo(town,layout),"no refund after damage");
+
+var grid=new WorkshopGrid();
+var offsetRecipe=new Recipe(Boards,1,new Ingredient(Log,1),new Ingredient(Stone,1))
+    { Pattern=[Log,Stone,Air,Air,Air,Air,Air,Air,Air] };
+Require(grid.Set(7,Log) && grid.Set(8,Stone) && grid.Matches(offsetRecipe),"shape translation");
+grid.Clear();
+grid.Set(2,Log);
+grid.Set(3,Stone);
+Require(!grid.Matches(offsetRecipe) && !grid.Set(3,Bedrock) && !grid.Set(9,Stone),"pattern cannot wrap rows");
+Require(!grid.Fill(Recipe.Book[4]) && grid.Used==2,"reject oversized recipe without wiping plan");
+
+var field=new VoxelWorld(Random.Shared.NextInt64());
+for(int x=-4;x<=7;x++) for(int z=-1;z<=1;z++) field.SetBlock(x,49,z,Stone);
+var eye=new Vector3(-.5f,51.62f,.5f);
+field.Inventory.TryAdd(Log,64);
+Require(field.Throw(0,false,eye,Vector3.UnitX) && field.Inventory.GetCount(Log)==63 &&
+    field.Throw(0,true,eye,Vector3.UnitX) && field.Inventory.GetCount(Log)==0,"single and full stack drop");
+Require(field.AdvanceDrops(eye,.1f)==0 && field.Drops.Count==2,"pickup delay");
+for (int frame=0;frame<180;frame++) field.AdvanceDrops(eye,1/60f);
+Require(field.Drops.Count==1 && field.Drops[0].Stack==new ItemStack(Log,64) &&
+    field.Drops[0].Y is >50 and <50.2f && field.Drops[0].X>0,"collide, settle and merge");
+field.Inventory.TryAdd(Stone,35*64);
+field.Inventory.TryAdd(Log,60);
+var near=field.Drops[0].Center+Vector3.UnitY*1.5f;
+Require(field.AdvanceDrops(near,.1f)==4 && field.Drops[0].Stack.Count==60 &&
+    field.AdvanceDrops(near,.1f)==0 && field.Inventory.GetCount(Log)==64,"partial pickup into full pack");
+var fieldFile=WorldSaveStore.Save(field);
+try
+{
+    var reloaded=WorldSaveStore.LoadOrCreate(field.Seed);
+    Require(reloaded.Drops.SequenceEqual(field.Drops) && reloaded.Inventory.GetCount(Log)==64,"save ground stacks");
+    var doc=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(fieldFile))!;
+    doc["Drops"]![0]!["Stack"]!["Count"]=65;
+    File.WriteAllText(fieldFile,doc.ToJsonString());
+    Reject(()=>WorldSaveStore.LoadOrCreate(field.Seed),"invalid ground stack");
+    doc["Drops"]=null;
+    File.WriteAllText(fieldFile,doc.ToJsonString());
+    Reject(()=>WorldSaveStore.LoadOrCreate(field.Seed),"missing v9 ground stacks");
+    doc["FormatVersion"]=8;
+    doc.AsObject().Remove("Drops");
+    doc.AsObject().Remove("ModData");
+    string old=doc.ToJsonString();
+    File.WriteAllText(fieldFile,old);
+    var priorWorld=WorldSaveStore.LoadOrCreate(field.Seed);
+    WorldSaveStore.Save(priorWorld);
+    Require(priorWorld.Drops.Count==0 && priorWorld.ModData.Count==0 &&
+        File.ReadAllText(fieldFile+".v8.bak")==old,"upgrade v8 without changing old save");
+    doc["Changes"]!.AsArray().Add(doc["Changes"]![0]!.DeepClone());
+    File.WriteAllText(fieldFile,doc.ToJsonString());
+    Reject(()=>WorldSaveStore.LoadOrCreate(field.Seed),"duplicate block edit");
+}
+finally { foreach(string suffix in new[]{"",".bak",".tmp",".v8.bak"}) File.Delete(fieldFile+suffix); }
+
+field.Drops.Clear();
+for(int y=50;y<54;y++) field.SetBlock(0,y,0,Water);
+field.Drops.Add(new(new(Log,1),.5f,50.25f,.5f,0,0,0,0));
+for(int i=0;i<240;i++) field.AdvanceDrops(eye+Vector3.UnitX*10,1/60f);
+Require(field.Drops.Single().Y is >53.5f and <54.5f,"floating drop");
+field.Drops.Clear();
+field.Inventory.TryConsumeSelected(64);
+field.SetBlock(1,50,0,Stone);
+field.Drops.Add(new(new(Log,1),.83f,50.2f,.5f,0,0,0,0));
+Require(field.AdvanceDrops(new(2.1f,51.6f,.5f),.01f)==0,"no pickups through walls");
+field.SetBlock(1,50,0,Air);
+Require(field.AdvanceDrops(new(2.1f,51.6f,.5f),.01f)==1 && field.Drops.Count==0,"unblocked pickup");
+var occupied=new GroundItem(new(Log,1),.83f,50.2f,.5f,0,0,0,0);
+field.Drops.AddRange(Enumerable.Repeat(occupied,VoxelWorld.MaxDrops));
+int totalBefore=field.Inventory.GetCount(Log);
+Require(!field.Throw(0,true,eye,Vector3.UnitX) && field.Inventory.GetCount(Log)==totalBefore,"drop limit keeps stack");
 
 var rng=new Random(9701);
 var mixed=new PlayerInventory();
@@ -251,4 +341,5 @@ for(int i=0;i<10000;i++)
     var saved=PlayerInventory.Restore(mixed.SelectedSlot,mixed.Snapshot());
     Require(types.Select(saved.GetCount).SequenceEqual(totals), $"inventory conservation on step {i}");
 }
+SimulationTests.Run(Require);
 Console.WriteLine($"Inventory checks passed: {checks} including 10000 deterministic random interactions.");

@@ -3,9 +3,9 @@ using System.Text.Json;
 
 namespace OpenBlock.World;
 
-public static class WorldSaveStore
+public static partial class WorldSaveStore
 {
-    private const int CurrentFormatVersion = 8;
+    private const int CurrentFormatVersion = 10;
     private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true };
 
     public static VoxelWorld LoadOrCreate(long seed)
@@ -13,12 +13,18 @@ public static class WorldSaveStore
         string path = GetSavePath(seed);
         if (!File.Exists(path))
         {
+            Materials.Restore([]);
             return new VoxelWorld(seed);
         }
 
         WorldSaveDocument document = JsonSerializer.Deserialize<WorldSaveDocument>(File.ReadAllText(path), SerializerOptions)
             ?? throw new InvalidDataException($"The world save at '{path}' is empty or invalid.");
 
+        return Decode(document,seed,path);
+    }
+
+    private static VoxelWorld Decode(WorldSaveDocument document,long seed,string path)
+    {
         if (document.FormatVersion is < 1 or > CurrentFormatVersion)
         {
             throw new InvalidDataException($"The world save at '{path}' uses unsupported format version {document.FormatVersion}.");
@@ -40,6 +46,8 @@ public static class WorldSaveStore
             throw new InvalidDataException($"The world save at '{path}' uses unsupported terrain generator version {generatorVersion}.");
         }
 
+        Materials.Restore(document.FormatVersion>=10
+            ? document.Materials ?? throw new InvalidDataException("Missing material table.") : []);
         PlayerInventory inventory = document.FormatVersion switch
         {
             1 or 2 => new PlayerInventory(),
@@ -55,14 +63,34 @@ public static class WorldSaveStore
             view.Y >= 1 && view.Y <= VoxelChunk.Height + 16 && Math.Abs(view.Pitch) <= 1.54f &&
             float.IsFinite(view.Yaw))
             world.View = view;
+        var changedPositions = new HashSet<BlockPosition>();
         foreach (BlockChange change in document.Changes)
         {
-            if ((uint)change.Y >= VoxelChunk.Height || !Enum.IsDefined(change.Block))
+            if ((uint)change.Y >= VoxelChunk.Height || !Materials.Known(change.Block) ||
+                !changedPositions.Add(new(change.X, change.Y, change.Z)) ||
+                (document.FormatVersion < 8 && change.Block == BlockType.Nursery) ||
+                (document.FormatVersion < 7 && change.Block == BlockType.Crate))
             {
                 throw new InvalidDataException($"The world save at '{path}' contains an invalid block change.");
             }
 
             world.RestoreChange(change);
+        }
+        if (document.FormatVersion >= 10)
+            world.Simulation.Restore(document.Simulation ?? throw new InvalidDataException("Missing simulation."));
+        if (document.FormatVersion >= 9)
+        {
+            if (document.Drops == null || document.Drops.Length > VoxelWorld.MaxDrops || document.Drops.Any(d => !d.Valid))
+                throw new InvalidDataException("Invalid dropped items.");
+            world.Drops.AddRange(document.Drops);
+            if (document.ModData is null) throw new InvalidDataException("Missing mod records.");
+            foreach (var (id, records) in document.ModData)
+            {
+                if (string.IsNullOrWhiteSpace(id) || records == null || records.Count > 256 ||
+                    records.Any(x => string.IsNullOrWhiteSpace(x.Key) || x.Key.Length > 64 ||
+                        x.Value is null || x.Value.Length > 8192) || !world.ModData.TryAdd(id, records))
+                    throw new InvalidDataException("Invalid mod records.");
+            }
         }
 
         if (document.FormatVersion >= 7)
@@ -74,7 +102,7 @@ public static class WorldSaveStore
             {
                 if (crate.Slots is not {Length: VoxelWorld.CrateSize} ||
                     crate.Slots.Any(s => s != default && (s.Count is < 1 or > PlayerInventory.MaximumStackSize ||
-                        PlayerInventory.GetDrop(s.Block) == BlockType.Air)) ||
+                        !PlayerInventory.Stackable(s.Block))) ||
                     !locations.Contains(crate.Position) || !world.Crates.TryAdd(crate.Position, crate.Slots))
                     throw new InvalidDataException("Invalid storage crate.");
             }
@@ -103,6 +131,7 @@ public static class WorldSaveStore
 
     public static string Save(VoxelWorld world)
     {
+        if (world.IsPractice || world.Connection!=null) throw new InvalidOperationException("Not a local save.");
         string path = GetSavePath(world.Seed);
         string? directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
@@ -110,23 +139,35 @@ public static class WorldSaveStore
             Directory.CreateDirectory(directory);
         }
 
-        var document = new WorldSaveDocument
+        var document = Capture(world);
+        Write(path,world,document);
+        return path;
+    }
+
+    private static WorldSaveDocument Capture(VoxelWorld world) =>
+        new()
         {
             FormatVersion = CurrentFormatVersion,
             Seed = world.Seed,
             GeneratorVersion = world.GenerationVersion,
-            SelectedSlot = world.Inventory.SelectedSlot,
+            SelectedSlot = world.Pack.SelectedSlot,
             View = world.View,
             Days = world.Clock.Days,
             Beacon = world.Beacon,
             Pin = world.Pin,
-            Slots = world.Inventory.Snapshot(),
+            Slots = world.Pack.Snapshot(),
+            Materials = Materials.Snapshot(),
+            Simulation = world.Simulation.State,
+            ModData = world.ModData,
+            Drops = world.Drops.ToArray(),
             Plants = world.Plants.Values.ToArray(),
             Crates = world.Crates.Where(pair => pair.Value.Any(s => !s.IsEmpty))
                 .Select(pair => new CrateRecord(pair.Key, pair.Value)).ToArray(),
             Changes = world.BlockChanges.ToArray()
         };
 
+    private static void Write(string path,VoxelWorld world,WorldSaveDocument document)
+    {
         string temporaryPath = path + ".tmp";
         File.WriteAllText(temporaryPath, JsonSerializer.Serialize(document, SerializerOptions));
         if (File.Exists(path))
@@ -142,7 +183,6 @@ public static class WorldSaveStore
         else
             File.Move(temporaryPath, path);
         world.LegacySaveVersion = null;
-        return path;
     }
 
     public static string GetSavePath(long seed)
@@ -168,6 +208,8 @@ public static class WorldSaveStore
     private readonly record struct CrateRecord(BlockPosition Position, ItemStack[] Slots);
     private sealed class WorldSaveDocument
     {
+        public MaterialRecord[]? Materials { get; set; }
+        public SimulationState? Simulation { get; set; }
         public CrateRecord[]? Crates { get; set; }
         public Plant[]? Plants { get; set; }
         public int FormatVersion { get; set; }
@@ -181,6 +223,8 @@ public static class WorldSaveStore
         public ItemStack[]? Slots { get; set; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public int[]? InventoryCounts { get; set; }
-        public BlockChange[] Changes { get; set; } = [];
+        public BlockChange[]? Changes { get; set; }
+        public Dictionary<string, Dictionary<string, string>>? ModData { get; set; }
+        public GroundItem[]? Drops { get; set; }
     }
 }

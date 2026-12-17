@@ -10,22 +10,12 @@ public sealed partial class PlayerInventory
     // Stage all inputs and outputs together. A full crate never consumes part of a harvest.
     internal bool Exchange(ReadOnlySpan<ItemStack> costs, ReadOnlySpan<ItemStack> gains, ItemStack[]? crate = null)
     {
-        if (!Carried.IsEmpty) return false;
+        if (crate == null && !Carried.IsEmpty) return false;
         var destination = crate ?? _slots;
         Span<ItemStack> next = stackalloc ItemStack[destination.Length];
         destination.CopyTo(next);
         foreach (var cost in costs)
-        {
-            int left = cost.Count;
-            for (int i=next.Length-1;i>=0 && left>0;i--)
-            {
-                if (next[i].Block!=cost.Block) continue;
-                int amount=Math.Min(left,next[i].Count);
-                next[i]=next[i].Remove(amount);
-                left-=amount;
-            }
-            if (left!=0) return false;
-        }
+            if (!SpendSmallest(next,cost.Block,cost.Count)) return false;
         foreach (var gain in gains)
             if (Insert(next,gain.Block,gain.Count)!=0) return false;
         next.CopyTo(destination);
@@ -86,19 +76,23 @@ public sealed partial class VoxelWorld
         foreach(var t in Tree)
             if (GetBlock(root.X+t.X,root.Y+t.Y,root.Z+t.Z)!=t.Block)
                 return "DAMAGED / REPLACE NURSERY";
-        ItemStack[]? crate = null;
+        ReadOnlySpan<ItemStack> yield = [new(BlockType.Log,5),new(BlockType.Leaves,2)];
         if (toCrate)
         {
+            bool found = false, stored = false;
             ReadOnlySpan<(int X,int Z)> offsets=[(1,0),(-1,0),(0,1),(0,-1)];
             foreach(var d in offsets)
             {
                 var p=new BlockPosition(root.X+d.X,root.Y,root.Z+d.Z);
-                if (GetBlock(p.X,p.Y,p.Z)==BlockType.Crate) { crate=OpenCrate(p); break; }
+                if (GetBlock(p.X,p.Y,p.Z)!=BlockType.Crate) continue;
+                found = true;
+                if (!Inventory.Exchange([],yield,OpenCrate(p))) continue;
+                stored = true;
+                break;
             }
-            if (crate==null) return "NEED SIDE CRATE";
+            if (!stored) return found ? "CRATE FULL" : "NEED SIDE CRATE";
         }
-        if (!Inventory.Exchange([], [new(BlockType.Log,5),new(BlockType.Leaves,2)],crate))
-            return toCrate ? "CRATE FULL" : "PACK FULL";
+        else if (!Inventory.Exchange([],yield)) return "PACK FULL";
         foreach(var t in Tree)
         {
             var p=new BlockPosition(root.X+t.X,root.Y+t.Y,root.Z+t.Z);

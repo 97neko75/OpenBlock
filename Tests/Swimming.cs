@@ -15,8 +15,34 @@ foreach (int fps in new[] { 10, 30, 60, 144 })
         CheckRoundTrip(fps, depth);
     }
     CheckFloat(fps);
+    foreach (var dir in new[]{Vector3.UnitX,-Vector3.UnitX,Vector3.UnitZ,-Vector3.UnitZ,
+                              Vector3.UnitX+Vector3.UnitZ,-Vector3.UnitX-Vector3.UnitZ})
+        CheckEdge(fps,dir);
 }
 Console.WriteLine($"Passed {passed} movement scenarios.");
+
+void CheckEdge(int fps, Vector3 direction)
+{
+    var world = new VoxelWorld(9701);
+    world.SetBlock(-1,waterline-1,-1,BlockType.Stone);
+    var body = new PlayerMovement(world);
+    Vector3 start = new(-.5f, waterline + PlayerMovement.EyeHeight, -.5f);
+    Vector3 eye = start;
+    for (int i=0;i<fps*2;i++)
+        body.Move(ref eye,direction,false,true,1f/fps,careful:true);
+    if (Math.Abs(Feet(eye))>.002f || Vector3.Distance(eye,start)<.7f || body.Collides(eye))
+        throw new Exception($"Edge guard failed at {fps} fps, {direction}, {eye}");
+    Vector3 takeoff=eye;
+    for (int i=0;i<fps;i++)
+        body.Move(ref eye,direction,false,false,1f/fps);
+    if (Feet(eye)>-1) throw new Exception("Guard stuck after key release");
+    eye=takeoff;
+    body.Reset();
+    for (int i=0;i<fps;i++)
+        body.Move(ref eye,direction,i==0,false,1f/fps,careful:true);
+    if (Feet(eye)>-1 || Vector3.Distance(eye,takeoff)<2) throw new Exception("Jump from ledge blocked");
+    passed++;
+}
 
 static PlayerMovement Pool(int depth, int height, int roof)
 {

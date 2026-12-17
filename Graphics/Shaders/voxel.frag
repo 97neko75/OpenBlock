@@ -69,6 +69,7 @@ void main()
     vec2 seed = mod(cell.xz + cell.y * vec2(17., 7.), 251.);
     vec3 color = paint(fragmentColor, material, uv, seed, 1.-smoothstep(6., 23., dist));
     int id = int(material) & 255;
+    if (id==29 || id==26) color*=1.35;
     float incidence = max(0.,dot(normal,sun.xyz));
     vec3 outdoor = mix(vec3(.16,.23,.42),vec3(.72,.77,.81)+.29*incidence,daylight);
     outdoor += dusk*vec3(.36,.09,.01)*(.28+incidence);
@@ -76,6 +77,7 @@ void main()
     float pool = max(hand,lighting.y);
     vec3 illumination = vec3(.115,.128,.16) + lighting.x*lighting.x*outdoor;
     illumination += vec3(1.22,.81,.40)*pool*(.36+.64*pool);
+    if (id==29 || id==26) illumination=max(illumination,vec3(.95));
     if (id == 5) {
         float wave = sin(position.x*3.+sun.w*1.2)+cos(position.z*4.-sun.w*1.7);
         color += vec3(.12,.15,.15)*smoothstep(1.63,1.98,wave);
@@ -92,7 +94,8 @@ void main()
         float second = max(min(edge.x, edge.y), min(max(edge.x, edge.y), edge.z));
         color = mix(color, vec3(.98, .88, .54), .09 + .86 * smoothstep(.472, .486, second));
     }
-    float haze = smoothstep(16., 34., length(fromEye.xz));
+    float reach = max(32.,abs(focus.w));
+    float haze = smoothstep(reach*.57,reach,length(fromEye.xz));
     vec3 fog = mix(vec3(.043,.06,.085),horizon(daylight,dusk),smoothstep(.0,.5,lighting.x));
     outputColor = vec4(mix(color,fog,haze),1.);
 }

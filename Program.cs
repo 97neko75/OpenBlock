@@ -22,10 +22,51 @@ internal static class Program
             return 2;
         }
 
+        foreach (string action in new[]{"--archive","--check-archive","--import-archive"})
+        {
+            int i=Array.IndexOf(args,action);
+            if (i<0) continue;
+            if (i+1>=args.Length) return 2;
+            try
+            {
+                string path=args[i+1];
+                if (action=="--archive")
+                {
+                    if (!File.Exists(WorldSaveStore.GetSavePath(seed))) throw new FileNotFoundException("Seed has no save.");
+                    WorldSaveStore.ExportArchive(WorldSaveStore.LoadOrCreate(seed),path);
+                }
+                else
+                {
+                    var source=WorldSaveStore.ReadArchive(path);
+                    seed=source.Seed;
+                    if (action=="--import-archive") WorldSaveStore.ImportNew(source);
+                }
+                Console.WriteLine($"{action} OK / seed {seed}");
+                return 0;
+            }
+            catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+        }
+        int join=Array.IndexOf(args,"--join");
+        if (join>=0)
+        {
+            if (join+1>=args.Length || !System.Net.IPEndPoint.TryParse(args[join+1],out var endpoint) || endpoint.Port==0)
+            {
+                Console.Error.WriteLine("Use --join 127.0.0.1:28841");
+                return 2;
+            }
+            try
+            {
+                using var peer=new SharedClient(endpoint);
+                OpenBlockGame.Run(peer.World,false);
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+        }
+
         VoxelWorld world;
         try
         {
-            world = WorldSaveStore.LoadOrCreate(seed);
+            world = args.Contains("--showcase") ? WorkshopIsland.Create() : WorldSaveStore.LoadOrCreate(seed);
         }
         catch (Exception exception)
         {
@@ -49,7 +90,7 @@ internal static class Program
 
         try
         {
-            OpenBlockGame.Run(world);
+            OpenBlockGame.Run(world, !args.Contains("--no-mods",StringComparer.OrdinalIgnoreCase));
         }
         catch (Exception exception)
         {
@@ -60,6 +101,7 @@ internal static class Program
 
         try
         {
+            if (world.IsPractice) return 0;
             string savePath = WorldSaveStore.Save(world);
             Console.WriteLine($"World saved: {savePath}");
             return 0;
@@ -134,8 +176,14 @@ internal static class Program
         Console.WriteLine("  (no arguments)        Open the Vulkan 3D voxel-world window");
         Console.WriteLine("  --seed <number>       Choose the deterministic world seed (default: 9701)");
         Console.WriteLine("  --map                 Print a 16×16 map instead of opening the window");
+        Console.WriteLine("  --no-mods             Skip external mods this session, retain their saved data");
         Console.WriteLine("  --chunk-x <number>    Map option: select the chunk's X coordinate");
         Console.WriteLine("  --chunk-z <number>    Map option: select the chunk's Z coordinate");
+        Console.WriteLine("  --archive NAME.obr    Export an existing seed to a new archive");
+        Console.WriteLine("  --check-archive FILE  Verify the complete archive");
+        Console.WriteLine("  --import-archive FILE Restore only if the seed has no local save");
+        Console.WriteLine("  --showcase            Open the practice island without saving");
+        Console.WriteLine("  --join <IP:port>      Join a trusted shared building room");
         Console.WriteLine("  --help, -h            Show this help");
     }
 }

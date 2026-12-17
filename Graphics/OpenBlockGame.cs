@@ -9,15 +9,21 @@ namespace OpenBlock.Graphics;
 
 public static class OpenBlockGame
 {
-    public static void Run(VoxelWorld world)
+    public static void Run(VoxelWorld world) => Run(world,true);
+
+    public static void Run(VoxelWorld world, bool enableMods)
     {
-        Window.PrioritizeSdl();
+        GameSettings.Load();
+        Content.Load(Path.Combine(AppContext.BaseDirectory,"data"));
+        Chimes.Prepare();
+        if (OperatingSystem.IsWindows()) Window.PrioritizeSdl();
+        else Window.PrioritizeGlfw();
 
         WindowOptions options = WindowOptions.DefaultVulkan;
         options.Title = "OpenBlock";
         options.Size = new Vector2D<int>(1280, 720);
         options.WindowBorder = WindowBorder.Fixed;
-        options.VSync = true;
+        options.VSync = GameSettings.Current.VSync;
 
         using IWindow window = Window.Create(options);
         window.Initialize();
@@ -50,9 +56,14 @@ public static class OpenBlockGame
 
         using var mods = new ModLoader();
         using var renderer = new VulkanVoxelRenderer(window, world, input.Keyboards[0], input.Mice[0], mods);
-        renderer.LoadMods(mods);
+        Console.WriteLine("Hold C in walk mode to slow down and stay on ledges while building.");
+        Console.WriteLine("Press / for available commands. E then Tab opens the 3x3 planning grid.");
+        Console.WriteLine("X drops one item. Ctrl+X drops the stack. Walk near a dropped stack to collect it.");
+        Console.WriteLine("Use /mode survival to walk with health and hunger. H eats fruit or bread. /pet calls a mote. Right-click switches.");
+        renderer.LoadMods(enableMods);
         window.Update += renderer.Update;
         window.Render += renderer.Render;
-        window.Run();
+        try { window.Run(); }
+        finally { mods.Dispose(); }
     }
 }

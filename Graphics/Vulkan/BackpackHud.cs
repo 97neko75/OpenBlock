@@ -1,4 +1,5 @@
 using System.Numerics;
+using OpenBlock.Mods;
 using OpenBlock.World;
 
 namespace OpenBlock.Graphics.Vulkan;
@@ -71,22 +72,27 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         Label("BACKPACK",150,96,Paper,3);
         Label($"{used} / 27",319,94,used==27 ? Amber : Muted);
         for (int i=0;i<27;i++) Box(319+5*i,116,4,5,i<used ? Mint : Line);
-        Button(Sort,SortId,"SORT",!holding && used>0);
-        Button(Stow,StowId,"STOW ALL",!holding && HasHotbarItems());
+        if (!_gridOpen)
+        {
+            Button(Sort,SortId,"SORT",!holding && used>0);
+            Button(Stow,StowId,"STOW ALL",!holding && HasHotbarItems());
+        }
+        else Label("PLAN MODE",603,100,Amber);
         Label("HOTBAR",96,411,Mint);
-        Label("HOVER + 1-9  SWAP",534,411,Muted);
+        Label(_gridOpen ? "1-9  PICK BLOCK" : "HOVER + 1-9  SWAP",534,411,Muted);
         Box(193,417,319,2,Steel);
         for (int i=0;i<PlayerInventory.SlotCount;i++) DrawSlot(i,SlotRect(i),true);
 
         Tile(new(96,536,642,59),Deep);
         ItemStack focus = holding ? bag.Carried : IsSlot(_hover) ? bag[_hover] : bag[bag.SelectedSlot];
-        if (_notice != null) Label(_notice,115,558,Amber);
+        if (_notice != null) Label(ModLoader.Short(_notice,49),115,558,Amber);
+        else if (_gridOpen) Label("PLAN ONLY / ITEMS ARE SPENT WHEN YOU MAKE",115,558,Muted);
         else if (!holding && _hover == SortId) Label("MERGE AND SORT BACKPACK ONLY",115,558,Muted);
         else if (!holding && _hover == StowId) Label("MOVE HOTBAR STACKS TO BACKPACK",115,558,Muted);
         else if (!focus.IsEmpty)
         {
             Cube(focus.Block,128,565,21);
-            Label(focus.Block.ToString(),165,558,Paper);
+            Label(BlockCatalog.Get(focus.Block).Name,165,558,Paper);
             string quantity = pending > 0 ? $"LEFT {focus.Count-pending}" :
                 $"{(holding ? "HELD" : "STACK")} {focus.Count}";
             Label(quantity,335,558,holding ? Amber : Muted);
@@ -96,6 +102,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         else Label("LEFT CLICK TO COLLECT BLOCKS IN THE WORLD",115,558,Muted);
 
         if (_crate != null) DrawStorage(_crate);
+        else if (_gridOpen) DrawGrid();
         else DrawWorkshop();
         Box(96,610,1088,2,Steel);
         if (_crate != null)
@@ -103,6 +110,12 @@ internal sealed unsafe partial class VulkanVoxelRenderer
             Label("CLICK STACK TO TRANSFER",96,626,Mint);
             Label("EMPTY BEFORE BREAKING",524,626,Amber);
             Label("E / ESC   CLOSE",1000,626,Paper);
+        }
+        else if (_gridOpen)
+        {
+            Label("CLICK STACK  PICK",96,626,Mint);
+            Label("LEFT  PAINT    RIGHT  ERASE",383,626,Paper);
+            Label("TAB  BACK TO RECIPES",925,626,Muted);
         }
         else if (holding)
         {
@@ -127,10 +140,10 @@ internal sealed unsafe partial class VulkanVoxelRenderer
     {
         var bag = _world.Inventory;
         _recipe=Math.Clamp(_recipe,0,Recipe.Book.Count-1);
-        Label("WORKSHOP",790,96,Paper,3);
+        Button(GridTab,GridTabId,"GRID TAB",true);
         int pages=Math.Max(1,(Recipe.Book.Count+RecipesPerPage-1)/RecipesPerPage);
         int page=RecipePageStart/RecipesPerPage;
-        Label($"{page+1} / {pages}",954,100,Muted);
+        Label($"{page+1}/{pages}",926,100,Muted);
         Button(PrevRecipe,PrevRecipeId,"<",page>0);
         Button(NextRecipe,NextRecipeId,">",page+1<pages);
         Button(Close,CloseId,"ESC",true);
@@ -154,21 +167,24 @@ internal sealed unsafe partial class VulkanVoxelRenderer
 
         Tile(new(790,248,394,80),Steel);
         Cube(selected.Output,838,288,32);
-        Label($"{selected.DisplayName??selected.Output.ToString()} +{selected.Yield}",892,264,Paper,3);
-        Label($"OWNED {bag.GetCount(selected.Output)}",892,298,Muted);
+        string name = $"{selected.DisplayName??BlockCatalog.Get(selected.Output).Name} +{selected.Yield}";
+        Label(ModLoader.Short(name,23),886,265,Paper,name.Length > 16 ? 2 : 3);
+        string info = selected.SourceModId == null ? $"OWNED {bag.GetCount(selected.Output)}" :
+            $"{BlockCatalog.Get(selected.Output).Name}  /  {ModLoader.Short(selected.SourceModId,12)}";
+        Label(ModLoader.Short(info,24),886,298,Muted);
         Label("MATERIALS",790,351,Muted);
         Label("HAVE / NEED",1052,351,Muted);
         for (int i=0; i<selected.Costs.Length; i++)
         {
             Ingredient cost = selected.Costs[i];
             int owned = bag.GetCount(cost.Block);
-            int y = 394 + i*39;
-            Cube(cost.Block,807,y,15);
-            Label(cost.Block.ToString(),838,y-7,Paper);
+            int y = 388 + i*30;
+            Cube(cost.Block,807,y,13);
+            Label(ModLoader.Short(BlockCatalog.Get(cost.Block).Name,8),838,y-7,Paper);
             var color = owned >= cost.Quantity ? Mint : Amber;
             Box(940,y-3,91,5,Steel);
             Box(940,y-3,91*Math.Min(owned,cost.Quantity)/cost.Quantity,5,color);
-            Label($"{owned,4} / {cost.Quantity}",1072,y-7,color);
+            Label($"{owned,4} / {cost.Quantity}",1070,y-7,color);
         }
         Button(Make,MakeId,"MAKE [ENTER]",preview.CanMakeOne);
         Button(MakeAll,MakeAllId,$"ALL +{preview.Batches*selected.Yield}",preview.Batches>0);

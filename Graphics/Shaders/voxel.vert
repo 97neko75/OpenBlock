@@ -24,7 +24,7 @@ layout(push_constant) uniform Camera
 
 void main()
 {
-    gl_Position = camera.viewProjection * vec4(worldPosition, 1.0);
+    gl_Position = camera.viewProjection * vec4(worldPosition-camera.eye.xyz, 1.0);
     material = surface;
     fragmentColor = vertexColor;
     position = worldPosition;

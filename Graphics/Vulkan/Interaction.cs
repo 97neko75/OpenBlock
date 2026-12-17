@@ -49,6 +49,8 @@ internal sealed unsafe partial class VulkanVoxelRenderer
 
     private void SaveNow()
     {
+        if (_world.IsPractice) { _saveTime=0; _dirty=false; Notify("PRACTICE / NO SAVE"); return; }
+        if (_world.Connection!=null) { _saveTime=0; _dirty=false; return; }
         _saveTime = 0;
         try
         {
@@ -68,7 +70,20 @@ internal sealed unsafe partial class VulkanVoxelRenderer
 
     private void OnKeyDown(IKeyboard keyboard, Key key, int code)
     {
-        if (!_pressed.Add(key)) return;
+        if (!_pressed.Add(key) && !(_consoleOpen && key == Key.Backspace)) return;
+        if (_consoleOpen) { CommandKey(key); return; }
+        if ((key==Key.F2 && !_packOpen && _survey==null) || (_guide && key==Key.Escape))
+        {
+            CancelActions();
+            _guide=!_guide;
+            _hasMousePosition=false;
+            UpdateOverlayVertices();
+            return;
+        }
+        if (_guide) return;
+        if (key == Key.Slash && _cursorCaptured && !_packOpen && _survey == null) { StartCommand(); return; }
+        if (_world.Connection!=null && key is Key.E or Key.B or Key.Z or Key.X or Key.P or Key.T or Key.R or Key.F5)
+        { Notify("SHARED BUILD / SERVER SAVES"); return; }
         if (key == Key.F5) { SaveNow(); return; }
         if (_survey != null)
         {
@@ -76,6 +91,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer
             return;
         }
         if (key == Key.M && !_packOpen) { ToggleSurvey(); return; }
+        if (key == Key.F3 && !_packOpen) { _coordinates = !_coordinates; UpdateOverlayVertices(); return; }
         if (key == Key.F1 && !_packOpen) { _hideHud = !_hideHud; UpdateOverlayVertices(); return; }
         if (key == Key.E || (_packOpen && key == Key.Escape)) { ToggleBackpack(); return; }
         if (key == Key.Escape) { CancelActions(); ReleaseCursor(); return; }
@@ -84,6 +100,12 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         if (_packOpen)
         {
             if (_dragButton != null) return;
+            if (key == Key.X && !_gridOpen && _crate == null && IsSlot(_hover)) { DropFrom(_hover); return; }
+            if (_gridOpen && _crate == null && slot >= 0)
+            {
+                GridClick(slot,false);
+                return;
+            }
             if (slot >= 0 && !_world.Inventory.Carried.IsEmpty)
             {
                 if (_world.Inventory.DropInto(slot, false)) InventoryChanged();
@@ -97,13 +119,33 @@ internal sealed unsafe partial class VulkanVoxelRenderer
                 return;
             }
             if (_crate != null) return;
-            if ((uint)slot < Recipe.Book.Count) ChooseRecipe(slot);
-            if (key == Key.Up) ChooseRecipe(_recipe - 1);
-            if (key == Key.Down) ChooseRecipe(_recipe + 1);
-            if (key == Key.Enter) Craft(ShiftDown);
+            if (key == Key.Tab) { ToggleGrid(); return; }
+            if (_gridOpen)
+            {
+                if (key == Key.Delete) ClearGrid();
+                if (key == Key.Up || key == Key.Down) CycleMatch(key == Key.Up ? -1 : 1);
+            }
+            else
+            {
+                if ((uint)slot < RecipesPerPage && RecipePageStart+slot < Recipe.Book.Count)
+                    ChooseRecipe(RecipePageStart+slot);
+                if (key == Key.PageUp) TurnPage(-1);
+                if (key == Key.PageDown) TurnPage(1);
+                if (key == Key.Up) ChooseRecipe(_recipe - 1);
+                if (key == Key.Down) ChooseRecipe(_recipe + 1);
+            }
+            if (key is Key.Enter or Key.KeypadEnter) Craft(ShiftDown);
             return;
         }
         if (!_cursorCaptured) return;
+        if (key == Key.H)
+        {
+            var result=_world.Simulation.Eat();
+            if (result.StartsWith("FOOD ")) Chimes.Play("eat");
+            InventoryChanged(result);
+            return;
+        }
+        if (key == Key.X) { DropFrom(_world.Inventory.SelectedSlot); return; }
         if (slot >= 0) Select(slot);
         if (key == Key.G) Equip(BlockType.Lumen);
         if (key == Key.L) Equip(BlockType.Lantern);
@@ -112,9 +154,13 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         if (key == Key.P) UseNursery();
         if (key == Key.Z) UndoBuild();
         if (key == Key.R || key == Key.T) UseLantern(key == Key.T);
-        if (key == Key.F3) { _coordinates = !_coordinates; UpdateOverlayVertices(); }
+
         if (key is Key.F6 or Key.F7 or Key.F8 or Key.F9 or Key.F10 or Key.F11 or Key.F12)
+        {
             _mods.InvokeKey(key.ToString());
+            FlushMods();
+        }
+        if (key == Key.T || key == Key.P || key == Key.Z) FlushMods();
     }
 
     private bool ShiftDown => _keyboard.IsKeyPressed(Key.ShiftLeft) || _keyboard.IsKeyPressed(Key.ShiftRight);
@@ -130,18 +176,27 @@ internal sealed unsafe partial class VulkanVoxelRenderer
     {
         var bag = _world.Inventory;
         if (!bag.Carried.IsEmpty) { Notify("PLACE HELD STACK FIRST"); return; }
+        if (_gridOpen && !ResolveGrid()) { Notify("NO MATCHING RECIPE"); return; }
+        _recipe = Math.Clamp(_recipe,0,Recipe.Book.Count-1);
         Recipe recipe = Recipe.Book[_recipe];
         int made = bag.Craft(_recipe, all);
-        if (made > 0) InventoryChanged($"+{made} {recipe.Output}");
+        if (made > 0)
+        {
+            InventoryChanged($"+{made} {recipe.Output}");
+            Chimes.Play("craft");
+            _mods.Crafted(recipe,made);
+            FlushMods();
+        }
         else Notify(bag.Preview(recipe).HasMaterials ? "NEED SPACE" : "NEED MATERIALS");
     }
 
     private void OnScroll(IMouse mouse, ScrollWheel wheel)
     {
-        if (wheel.Y == 0) return;
+        if (_guide || _consoleOpen || wheel.Y == 0) return;
         int step = -Math.Sign(wheel.Y);
         if (_crate != null) return;
-        if (_packOpen) ChooseRecipe(_recipe + step);
+        if (_packOpen && _gridOpen) CycleMatch(step);
+        else if (_packOpen) ChooseRecipe(_recipe + step);
         else if (_cursorCaptured)
             Select((_world.Inventory.SelectedSlot + PlayerInventory.HotbarSize + step) % PlayerInventory.HotbarSize);
     }
@@ -156,6 +211,8 @@ internal sealed unsafe partial class VulkanVoxelRenderer
     {
         if (focused) return;
         _pressed.Clear();
+        _consoleOpen = false;
+        UpdateOverlayVertices();
         if (_packOpen) EndPackGesture();
         CancelActions();
         ReleaseCursor();
@@ -163,6 +220,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer
 
     private void OnMouseDown(IMouse mouse, MouseButton button)
     {
+        if (_guide || _consoleOpen) return;
         if (_survey != null)
         {
             SurveyClick(mouse.Position, button);
@@ -176,7 +234,9 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         if (!_cursorCaptured) { CaptureCursor(); return; }
         if (button == MouseButton.Middle && TryRaycast(6f, out BlockHit hit))
         {
-            Equip(PlayerInventory.GetDrop(_world.GetBlock(hit.X, hit.Y, hit.Z)));
+            var type=PlayerInventory.GetDrop(_world.GetBlock(hit.X,hit.Y,hit.Z));
+            if (_world.Simulation.State.Creative && _world.Inventory.ChooseCreative(type)) InventoryChanged();
+            else Equip(type);
             return;
         }
         if (button is not (MouseButton.Left or MouseButton.Right)) return;

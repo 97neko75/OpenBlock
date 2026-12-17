@@ -1,0 +1,11 @@
+<Solution>
+  <Project Path="../ModExamples/FieldNotes/FieldNotes.csproj" />
+  <Project Path="../ModExamples/HelloMod/HelloMod.csproj" />
+  <Project Path="../ModExamples/TrailGuild/TrailGuild.csproj" />
+  <Project Path="../OpenBlock.csproj" />
+  <Project Path="../Server/OpenBlock.Server.csproj" />
+  <Project Path="../Tests/Integration/Integration.csproj" />
+  <Project Path="../Tests/Inventory/Inventory.csproj" />
+  <Project Path="../Tests/Movement.csproj" />
+  <Project Path="../World/OpenBlock.World.csproj" />
+</Solution>

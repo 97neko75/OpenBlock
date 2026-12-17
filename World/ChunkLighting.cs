@@ -30,9 +30,14 @@ internal sealed class ChunkLighting : IDisposable
 
     public void Bake(VoxelWorld world, ChunkPosition position)
     {
-        Array.Clear(_sky, 0, Volume);
-        Array.Clear(_glow, 0, Volume);
-        Array.Fill(_solid, (byte)1, 0, Volume);
+        int top = 0;
+        for (int dz=-1; dz<=1; dz++)
+        for (int dx=-1; dx<=1; dx++)
+            top = Math.Max(top, world.GetChunk(new(position.X+dx,position.Z+dz)).UsedHeight);
+        int used = (top+2)*Plane;
+        Array.Clear(_sky, 0, used);
+        Array.Clear(_glow, 0, used);
+        Array.Fill(_solid, (byte)1, 0, used);
         int originX = position.X * VoxelChunk.Size;
         int originZ = position.Z * VoxelChunk.Size;
         for (int z = -Radius; z < VoxelChunk.Size + Radius; z++)
@@ -42,22 +47,22 @@ internal sealed class ChunkLighting : IDisposable
             int lx = ChunkPosition.LocalCoordinate(x);
             int lz = ChunkPosition.LocalCoordinate(z);
             byte sunlight = Radius;
-            int i = Index(x, VoxelChunk.Height, z);
+            int i = Index(x, top, z);
             _sky[i] = sunlight;
-            for (int y = VoxelChunk.Height - 1; y >= 0; y--)
+            for (int y = top - 1; y >= 0; y--)
             {
                 i -= Plane;
                 BlockType block = chunk.GetBlock(lx, y, lz);
-                if (block is BlockType.Air or BlockType.Water)
+                if (block is BlockType.Air or BlockType.Water or BlockType.Flow)
                 {
                     _solid[i] = 0;
                     _sky[i] = sunlight;
                     continue;
                 }
                 sunlight = 0;
-                if (block is BlockType.Lantern or BlockType.Lumen)
+                if (block is BlockType.Lantern or BlockType.Lumen or BlockType.Lit or BlockType.Active)
                 {
-                    _glow[i] = block == BlockType.Lantern ? (byte)Radius : (byte)3;
+                    _glow[i] = block == BlockType.Lumen ? (byte)3 : (byte)Radius;
                     _front.Enqueue(i);
                 }
             }
@@ -65,7 +70,7 @@ internal sealed class ChunkLighting : IDisposable
         Spread(_glow);
 
         // Only seed open edges of skylit columns, not the entire atmosphere.
-        for (int i = Plane; i < Volume - Plane; i++)
+        for (int i = Plane; i < used - Plane; i++)
         {
             if (_solid[i] != 0 || _sky[i] != 0) continue;
             if (_sky[i-1] == Radius || _sky[i+1] == Radius ||

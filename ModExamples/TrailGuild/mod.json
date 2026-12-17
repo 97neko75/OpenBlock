@@ -1,0 +1,9 @@
+{
+  "id": "trail-guild",
+  "name": "Trail Guild",
+  "version": "1.0.0",
+  "gameVersion": "0.8",
+  "apiVersion": 3,
+  "assembly": "TrailGuild.dll",
+  "enabled": true
+}

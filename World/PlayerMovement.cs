@@ -22,7 +22,7 @@ internal sealed class PlayerMovement(VoxelWorld world)
         _waterJump = _jumpHeld = false;
     }
 
-    public void Move(ref Vector3 eye, Vector3 direction, bool jump, bool sprint, float seconds)
+    public void Move(ref Vector3 eye, Vector3 direction, bool jump, bool sprint, float seconds, bool careful = false)
     {
         if (direction.LengthSquared() > 0) direction = Vector3.Normalize(direction);
         // Sample water and contacts throughout a long frame, including the instant of entry.
@@ -33,10 +33,12 @@ internal sealed class PlayerMovement(VoxelWorld world)
             float depth = WaterDepth(eye);
             if (depth <= 0 || _verticalVelocity <= 0) _waterJump = false;
             bool swimming = depth > 0 && !_waterJump;
-            float speed = swimming ? 3f : sprint ? 7.5f : 4.5f;
+            // Guard just the grounded step. Holding C in mid-air must not stop a fall or a swim.
+            bool guard = careful && !swimming && !jump && _verticalVelocity <= 0 && Supported(eye);
+            float speed = swimming ? 3f : guard ? 1.5f : sprint ? 7.5f : 4.5f;
             Vector3 delta = direction * (speed * dt);
             Vector3 requested = eye + delta;
-            bool blocked = MoveHorizontally(ref eye, delta);
+            bool blocked = MoveHorizontally(ref eye, delta, guard);
 
             // Holding jump floats in open water. Kick off when pushing against a bank
             // or pressing jump again at the surface. Keep the impulse until feet clear.
@@ -60,7 +62,7 @@ internal sealed class PlayerMovement(VoxelWorld world)
             else
             {
                 if (!_waterJump && jump && _verticalVelocity <= 0 &&
-                    Collides(eye - Vector3.UnitY * .04f))
+                    Supported(eye))
                     _verticalVelocity = 8f;
                 _verticalVelocity = MathF.Max(_verticalVelocity - Gravity * dt, -32f);
             }
@@ -75,8 +77,8 @@ internal sealed class PlayerMovement(VoxelWorld world)
         float feet = eye.Y - EyeHeight;
         int y = (int)MathF.Floor(feet + Edge);
         // Only the top layer needs an exact depth. A submerged waist is always deep.
-        if (world.GetBlock(x, y + 1, z) == BlockType.Water) return y + 2 - feet;
-        return world.GetBlock(x, y, z) == BlockType.Water ? y + 1 - feet : 0;
+        if (world.GetBlock(x, y + 1, z) is BlockType.Water or BlockType.Flow) return y + 2 - feet;
+        return world.GetBlock(x, y, z) is BlockType.Water or BlockType.Flow ? y + 1 - feet : 0;
     }
 
     private bool CanReachBank(Vector3 eye, Vector3 requested, float depth)
@@ -88,19 +90,21 @@ internal sealed class PlayerMovement(VoxelWorld world)
         return !Collides(requested) && !Collides(eye with { Y = requested.Y });
     }
 
-    private bool MoveHorizontally(ref Vector3 eye, Vector3 delta)
+    private bool Supported(Vector3 eye) => Collides(eye - Vector3.UnitY * .04f);
+
+    private bool MoveHorizontally(ref Vector3 eye, Vector3 delta, bool guard)
     {
         bool blocked = false;
         if (delta.X != 0)
         {
             Vector3 next = eye with { X = eye.X + delta.X };
-            if (Collides(next)) blocked = true;
+            if (Collides(next) || (guard && !Supported(next))) blocked = true;
             else eye = next;
         }
         if (delta.Z != 0)
         {
             Vector3 next = eye with { Z = eye.Z + delta.Z };
-            if (Collides(next)) blocked = true;
+            if (Collides(next) || (guard && !Supported(next))) blocked = true;
             else eye = next;
         }
         return blocked;

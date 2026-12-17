@@ -5,223 +5,270 @@ using OpenBlock.World;
 
 namespace OpenBlock.Mods;
 
-internal sealed class ModLoader : IDisposable
+// Callbacks run on the game thread. Level events wait for the enclosing world operation
+// to finish so a plugin never edits a partially constructed house or a half-grown tree.
+internal sealed partial class ModLoader : IDisposable
 {
-    internal const string GameVersion="0.8";
-    private static readonly JsonSerializerOptions JsonOptions=new(){WriteIndented=true,PropertyNameCaseInsensitive=true};
-    private readonly Dictionary<string,(PluginHandle Owner,Action Action)> _keys=new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<PluginLoadContext> _loadContexts=new();
-    private readonly List<PluginHandle> _plugins=new();
-    private readonly Queue<ModBlockChange> _blockChanges=new();
-    private Action<string> _notify=_=>{};
-    private Func<int,int,int,ModBlock> _getBlock=(_,_,_)=>ModBlock.Air;
-    private Func<int,int,int,ModBlock,bool> _setBlock=(_,_,_,_)=>false;
-    private Func<OpenBlockPlayerState> _player=()=>default;
-    private bool _dispatchingChanges;
+    internal const string GameVersion = "0.8";
+    internal const int Api = 6;
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented=true, PropertyNameCaseInsensitive=true };
+    private readonly Dictionary<string,(PluginHandle Owner, Action Action)> _keys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<PluginLoadContext> _loadContexts = new();
+    private readonly List<PluginHandle> _plugins = new();
+    private readonly Queue<ModBlockChange> _blockChanges = new();
+    private readonly int _thread = Environment.CurrentManagedThreadId;
+    private ModServices _game = null!;
+    private int _day;
+    private bool _closing, _dispatching;
+    private int _feedbackWrites;
+    internal int ActiveCount => _plugins.Count(x => x.Enabled);
+    internal IEnumerable<PluginHandle> Active => _plugins.Where(x => x.Enabled);
 
-    public void LoadAll(string directory,long worldSeed,Action<string> notify,
-        Func<int,int,int,ModBlock> getBlock,Func<int,int,int,ModBlock,bool> setBlock,
-        Func<OpenBlockPlayerState> player)
+    internal void LoadAll(string directory, ModServices game, bool enabled = true)
     {
-        _notify=notify;_getBlock=getBlock;_setBlock=setBlock;_player=player;
-        Directory.CreateDirectory(directory);
-        var candidates=new List<ModCandidate>();
-        foreach(string manifestPath in Directory.EnumerateFiles(directory,"mod.json",SearchOption.AllDirectories)
-                    .Where(p=>!p.Contains(Path.DirectorySeparatorChar+"config"+Path.DirectorySeparatorChar))
-                    .Order(StringComparer.OrdinalIgnoreCase))
+        _game = game;
+        _day = game.World.Clock.DayNumber;
+        AddBuiltins();
+        if (!enabled) { Console.WriteLine("[Mods] External mods disabled for this session."); return; }
+        try
+        {
+            Directory.CreateDirectory(directory);
+            foreach (var candidate in Discover(Path.GetFullPath(directory))) Load(candidate);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"[Mods] Cannot scan {directory}: {error.Message}");
+        }
+        Flush();
+        Console.WriteLine($"[Mods] {ActiveCount} extension(s) loaded from {directory}.");
+    }
+
+    private static IEnumerable<ModCandidate> Discover(string directory)
+    {
+        var options = new EnumerationOptions { RecurseSubdirectories=true, IgnoreInaccessible=true,
+            AttributesToSkip=FileAttributes.ReparsePoint, MaxRecursionDepth=8 };
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var packaged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var candidates = new List<ModCandidate>();
+        foreach (string file in Directory.EnumerateFiles(directory,"mod.json",options).Order(StringComparer.OrdinalIgnoreCase))
         {
             try
             {
-                string folder=Path.GetDirectoryName(manifestPath)!;
-                var manifest=JsonSerializer.Deserialize<ModManifest>(File.ReadAllText(manifestPath),JsonOptions)
-                    ??throw new InvalidDataException("Empty manifest.");
-                if(!ValidId(manifest.Id))throw new InvalidDataException("Mod id must use letters, digits, dot, dash or underscore.");
-                if(!manifest.Enabled){Console.WriteLine($"[Mods] Disabled {manifest.Id} (mod.json).");continue;}
-                if(manifest.GameVersion!="*" && manifest.GameVersion!=GameVersion)
-                {Console.Error.WriteLine($"[Mods] Skipped {manifest.Id}: requires game {manifest.GameVersion}, current {GameVersion}.");continue;}
-                if(string.IsNullOrWhiteSpace(manifest.Assembly))throw new InvalidDataException("Manifest needs an assembly path.");
-                string assembly=Path.GetFullPath(Path.Combine(folder,manifest.Assembly));
-                string relative=Path.GetRelativePath(folder,assembly);
-                if(relative==".." || relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal) || Path.IsPathRooted(relative))
-                    throw new InvalidDataException("Assembly path must stay inside the mod folder.");
-                if(!File.Exists(assembly))throw new FileNotFoundException("Mod assembly not found.",assembly);
-                candidates.Add(new(manifest.Id,assembly,folder,manifest.Version,Path.Combine(folder,"config.json")));
+                string folder = Path.GetDirectoryName(file)!;
+                var m = JsonSerializer.Deserialize<ModManifest>(File.ReadAllText(file),JsonOptions)
+                    ?? throw new InvalidDataException("Empty manifest.");
+                if (string.IsNullOrWhiteSpace(m.Assembly) || Path.IsPathRooted(m.Assembly) ||
+                    !m.Assembly.EndsWith(".dll",StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Entry must be a relative DLL path.");
+                string dll = Path.GetFullPath(m.Assembly,folder);
+                string rel = Path.GetRelativePath(folder,dll);
+                if (rel == ".." || rel.StartsWith(".."+Path.DirectorySeparatorChar) || Path.IsPathRooted(rel))
+                    throw new InvalidDataException("Entry outside mod folder.");
+                // A disabled or incompatible manifest must not be bypassed by legacy discovery.
+                if (!reserved.Add(dll)) throw new InvalidDataException("Duplicate entry assembly.");
+                packaged.Add(Path.GetFileName(dll));
+                if (!ValidId(m.Id) || !ids.Add(m.Id)) throw new InvalidDataException("Invalid or duplicate ID.");
+                if (!m.Enabled) { Console.WriteLine($"[Mods] Disabled {m.Id}."); continue; }
+                if ((m.GameVersion != "*" && m.GameVersion != GameVersion) || m.ApiVersion is < 1 or > Api)
+                    throw new InvalidDataException($"Requires game {m.GameVersion}, API {m.ApiVersion}.");
+                if (!File.Exists(dll)) throw new FileNotFoundException("Missing entry DLL.",dll);
+                candidates.Add(new(m.Id,dll,m.Version,Path.Combine(folder,"config.json")));
             }
-            catch(Exception error){Console.Error.WriteLine($"[Mods] Invalid {manifestPath}: {error.GetBaseException().Message}");}
+            catch (Exception error) { Console.Error.WriteLine($"[Mods] Skipped {file}: {error.GetBaseException().Message}"); }
         }
-
-        // Keep supporting the original flat Mods/*.dll layout for existing installations.
-        foreach(string assembly in Directory.EnumerateFiles(directory,"*.dll").Order(StringComparer.OrdinalIgnoreCase))
+        foreach (string dll in Directory.EnumerateFiles(directory,"*.dll").Order(StringComparer.OrdinalIgnoreCase))
         {
-            string id=Path.GetFileNameWithoutExtension(assembly);
-            candidates.Add(new(id,assembly,directory,"legacy",Path.Combine(directory,"config",id+".json")));
+            string id = Path.GetFileNameWithoutExtension(dll);
+            if (packaged.Contains(Path.GetFileName(dll)) || !ValidId(id) || !ids.Add(id)) continue;
+            candidates.Add(new(id,dll,"legacy",Path.Combine(directory,"config",id+".json")));
         }
-
-        var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach(var candidate in candidates)
-        {
-            if(!ValidId(candidate.Id) || !ids.Add(candidate.Id))
-            {Console.Error.WriteLine($"[Mods] Skipped duplicate or invalid mod id '{candidate.Id}'.");continue;}
-            Load(candidate,worldSeed);
-        }
-        Console.WriteLine($"[Mods] {_plugins.Count} extension(s) loaded from {directory}.");
+        return candidates;
     }
 
-    private void Load(ModCandidate candidate,long seed)
+    private void Load(ModCandidate candidate)
     {
-        PluginLoadContext? alc=null;
+        PluginLoadContext? context = null;
         try
         {
-            alc=new(candidate.Assembly);
-            Assembly assembly=alc.LoadFromAssemblyPath(candidate.Assembly);
-            Type[] types;
-            try{types=assembly.GetTypes();}
-            catch(ReflectionTypeLoadException error)
+            context = new(candidate.Assembly);
+            var assembly = context.LoadFromAssemblyPath(candidate.Assembly);
+            var entries = assembly.GetTypes().Where(t => !t.IsAbstract && !t.IsInterface &&
+                !t.ContainsGenericParameters && typeof(IOpenBlockPlugin).IsAssignableFrom(t)).ToArray();
+            if (entries.Length == 0) return;
+            _loadContexts.Add(context);
+            context = null;
+            foreach (var type in entries)
             {
-                types=error.Types.Where(t=>t!=null).Cast<Type>().ToArray();
-                foreach(var e in error.LoaderExceptions)Console.Error.WriteLine($"[Mods] {candidate.Id}: {e?.Message}");
-            }
-            var found=types.Where(t=>!t.IsAbstract&&!t.IsInterface&&typeof(IOpenBlockPlugin).IsAssignableFrom(t)).ToArray();
-            if(found.Length==0){alc.Unload();return;}
-            _loadContexts.Add(alc);
-            foreach(Type type in found)
-            {
-                var handle=new PluginHandle(candidate.Id,type.FullName??candidate.Id);
+                var materialSnapshot=Materials.Snapshot();
+                var entry = new PluginHandle(candidate.Id, type.FullName ?? type.Name, candidate.Version);
                 try
                 {
-                    if(Activator.CreateInstance(type) is not IOpenBlockPlugin plugin)
-                        throw new InvalidOperationException("Plugin needs a public parameterless constructor.");
-                    handle.Plugin=plugin;_plugins.Add(handle);
-                    plugin.OnLoad(new Context(this,handle,candidate,seed));
+                    var plugin = (IOpenBlockPlugin)Activator.CreateInstance(type)!;
+                    entry.Plugin = plugin;
+                    entry.Starting = true;
+                    plugin.OnLoad(new Context(this,entry,candidate));
+                    entry.Starting = false;
                     Console.WriteLine($"[Mods] Loaded {plugin.Name} ({candidate.Id} {candidate.Version}).");
+                    _plugins.Add(entry);
                 }
-                catch(Exception error)
+                catch (Exception ex)
                 {
-                    Disable(handle);
-                    Console.Error.WriteLine($"[Mods] Could not start {type.FullName}: {error.GetBaseException().Message}");
+                    // Keep definitions if a plugin already wrote them to the world.
+                    var assigned = Materials.Snapshot();
+                    if (assigned.Length==materialSnapshot.Length) Materials.Restore(materialSnapshot);
+                    Fault(entry,"load",ex);
+                    Unload(entry);
                 }
             }
         }
-        catch(Exception error)
-        {
-            alc?.Unload();
-            Console.Error.WriteLine($"[Mods] Could not load {candidate.Id}: {error.GetBaseException().Message}");
-        }
+        catch (Exception ex) { Console.Error.WriteLine($"[Mods] Skipped {candidate.Id}: {ex.GetBaseException().Message}"); }
+        finally { context?.Unload(); }
     }
 
-    public bool InvokeKey(string key)
+    internal bool InvokeKey(string key)
     {
-        if(!_keys.TryGetValue(key,out var binding))return false;
-        try{binding.Action();}
-        catch(Exception error){Disable(binding.Owner);Console.Error.WriteLine($"[Mods] {binding.Owner.Id} action failed: {error.GetBaseException().Message}");_notify("MOD ACTION FAILED / CHECK CONSOLE");}
+        if (!_keys.TryGetValue(key,out var binding)) return false;
+        try { binding.Action(); }
+        catch (Exception error) { Fault(binding.Owner,key,error); }
+        Flush();
         return true;
     }
 
-    public void Update(double elapsed)
+    internal void Update(double elapsed)
     {
-        foreach(var handle in _plugins.ToArray())
+        foreach (var handle in _plugins)
         {
-            if(!handle.Enabled)continue;
-            try{handle.Plugin!.OnUpdate(elapsed);}
-            catch(Exception error){Disable(handle);Console.Error.WriteLine($"[Mods] {handle.Id} update failed: {error.GetBaseException().Message}");_notify("MOD DISABLED / CHECK CONSOLE");}
+            if (!handle.Enabled) continue;
+            try { handle.Plugin!.OnUpdate(elapsed); }
+            catch (Exception ex) { Fault(handle,"update",ex); }
         }
     }
 
-    public void BlockChanged(ModBlockChange change)
+    internal void Crafted(Recipe recipe, int made)
     {
-        _blockChanges.Enqueue(change);
-        if(_dispatchingChanges)return;
-        _dispatchingChanges=true;
+        var craft = new ModCraft(recipe.SourceModId ?? "openblock",recipe.SourceRecipeId ?? recipe.Output.ToString(),
+            (ModBlock)recipe.Output,made,made / recipe.Yield);
+        foreach (var handle in _plugins)
+        {
+            if (!handle.Enabled) continue;
+            try { handle.Plugin!.OnCrafted(craft); }
+            catch (Exception ex) { Fault(handle,"craft",ex); }
+        }
+        Flush();
+    }
+
+    internal void BlockChanged(ModBlockChange change)
+    {
+        if (_plugins.Count > 0) _blockChanges.Enqueue(change);
+    }
+
+    internal void Flush()
+    {
+        if (_closing || _dispatching || _game == null) return;
+        _dispatching = true;
+        _feedbackWrites = 0;
         try
         {
-            int count=0;
-            while(_blockChanges.TryDequeue(out var next))
+            int day = _game.World.Clock.DayNumber;
+            if (_day != day)
             {
-                if(++count>1024){_blockChanges.Clear();Console.Error.WriteLine("[Mods] Dropped block events after a mod feedback loop.");_notify("MOD BLOCK LOOP STOPPED");break;}
-                foreach(var handle in _plugins.ToArray())
+                _day = day;
+                foreach (var h in _plugins)
                 {
-                    if(!handle.Enabled)continue;
-                    try{handle.Plugin!.OnBlockChanged(next);}
-                    catch(Exception error){Disable(handle);Console.Error.WriteLine($"[Mods] {handle.Id} block event failed: {error.GetBaseException().Message}");}
+                    if (!h.Enabled) continue;
+                    try { h.Plugin!.OnDayChanged(day); }
+                    catch (Exception ex) { Fault(h,"day",ex); }
+                }
+            }
+            while (_blockChanges.TryDequeue(out var change))
+            {
+                foreach (var h in _plugins)
+                {
+                    if (!h.Enabled) continue;
+                    try { h.Plugin!.OnBlockChanged(change); }
+                    catch (Exception ex) { Fault(h,"block",ex); }
                 }
             }
         }
-        finally{_dispatchingChanges=false;}
+        finally { _dispatching = false; }
     }
 
-    private void RegisterKey(PluginHandle owner,string key,Action action)
+    private void RegisterKey(PluginHandle owner, string key, Action action)
     {
-        key=key.ToUpperInvariant();
-        if(key is not("F6" or "F7" or "F8" or "F9" or "F10" or "F11" or "F12"))
-            throw new ArgumentException("Mods may register F6 through F12.",nameof(key));
+        key = key.ToUpperInvariant();
+        if (key is not ("F6" or "F7" or "F8" or "F9" or "F10" or "F11" or "F12"))
+            throw new ArgumentException("Mods may register F6 through F12.");
         ArgumentNullException.ThrowIfNull(action);
-        if(!_keys.TryAdd(key,(owner,action)))throw new InvalidOperationException($"Key {key} is already registered.");
+        if (!_keys.TryAdd(key,(owner,action))) throw new InvalidOperationException($"Key {key} in use.");
     }
 
-    private bool RegisterRecipe(PluginHandle owner,string id,string name,ModBlock output,int yield,ModIngredient[] costs)
+    private void Fault(PluginHandle h, string stage, Exception ex)
     {
-        if(!Enum.IsDefined(output)||costs.Any(c=>!Enum.IsDefined(c.Block)))return false;
-        return Recipe.RegisterMod(owner.Id,id,name,(BlockType)output,yield,
-            costs.Select(c=>new Ingredient((BlockType)c.Block,c.Quantity)).ToArray());
+        Disable(h);
+        Console.Error.WriteLine($"[Mods] Disabled {h.Id}/{h.TypeName} during {stage}: {ex.GetBaseException().Message}");
+        _game.Notify("MOD DISABLED / CHECK CONSOLE");
     }
 
-    private void Disable(PluginHandle handle)
+    private void Disable(PluginHandle h)
     {
-        handle.Enabled=false;
-        foreach(string key in _keys.Where(x=>x.Value.Owner==handle).Select(x=>x.Key).ToArray())_keys.Remove(key);
-        Recipe.RemoveMod(handle.Id);
+        h.Enabled = false;
+        h.Starting = false;
+        h.Objective = null;
+        foreach (var key in _keys.Where(x => x.Value.Owner == h).Select(x => x.Key).ToArray()) _keys.Remove(key);
+        foreach (var cmd in _commands.Where(x => x.Value.Owner == h).Select(x => x.Key).ToArray()) _commands.Remove(cmd);
+        Recipe.RemoveOwner(h.OwnerKey);
     }
 
-    private static bool ValidId(string id)=>!string.IsNullOrWhiteSpace(id)&&id.Length<=64&&id.All(c=>char.IsAsciiLetterOrDigit(c)||c is '.' or '-' or '_');
+    internal static bool ValidId(string id) => !string.IsNullOrWhiteSpace(id) && id.Length <= 64 &&
+        id is not ("." or "..") && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_');
+
+    private static void Unload(PluginHandle h)
+    {
+        h.Unloading = true;
+        try { h.Plugin?.OnUnload(); }
+        catch (Exception error) { Console.Error.WriteLine($"[Mods] Unload failed for {h.Id}: {error.GetBaseException().Message}"); }
+        finally { h.Unloading = false; }
+    }
 
     public void Dispose()
     {
-        _keys.Clear();
-        foreach(var handle in _plugins.AsEnumerable().Reverse())
+        if (_closing) return;
+        Flush();
+        _closing = true;
+        foreach (var h in _plugins.AsEnumerable().Reverse())
         {
-            try{handle.Plugin?.OnUnload();}
-            catch(Exception error){Console.Error.WriteLine($"[Mods] Unload failed for {handle.Id}: {error.GetBaseException().Message}");}
+            Disable(h);
+            Unload(h);
         }
+        _commands.Clear();
         _plugins.Clear();
-        foreach(var context in _loadContexts)context.Unload();
+        _blockChanges.Clear();
+        foreach (var context in _loadContexts) context.Unload();
         _loadContexts.Clear();
     }
 
-    private sealed class PluginHandle(string id,string typeName)
-    {public string Id=id;public string TypeName=typeName;public IOpenBlockPlugin? Plugin;public bool Enabled=true;}
-    private sealed record ModCandidate(string Id,string Assembly,string Folder,string Version,string ConfigPath);
-    private sealed class ModManifest
-    {public string Id{get;set;}="";public string Name{get;set;}="";public string Version{get;set;}="1.0.0";public string GameVersion{get;set;}="*";public string Assembly{get;set;}="";public bool Enabled{get;set;}=true;}
-
-    private sealed class Context(ModLoader owner,PluginHandle plugin,ModCandidate mod,long seed):IOpenBlockModContext
+    internal sealed class PluginHandle(string id, string typeName, string version)
     {
-        private readonly string _configPath=mod.ConfigPath;
-        private Dictionary<string,string>? _config;
-        public string GameVersion=>ModLoader.GameVersion;
-        public long WorldSeed=>seed;
-        public OpenBlockPlayerState Player=>owner._player();
-        public void RegisterKey(string key,Action action)=>owner.RegisterKey(plugin,key,action);
-        public void Notify(string message)=>owner._notify(message);
-        public ModBlock GetBlock(int x,int y,int z)=>owner._getBlock(x,y,z);
-        public bool SetBlock(int x,int y,int z,ModBlock block)=>owner._setBlock(x,y,z,block);
-        public string GetConfig(string key,string defaultValue)=>Config().GetValueOrDefault(key,defaultValue);
-        public void SetConfig(string key,string value)
-        {
-            Config()[key]=value;
-            Directory.CreateDirectory(Path.GetDirectoryName(_configPath)!);
-            string temp=_configPath+".tmp";
-            File.WriteAllText(temp,JsonSerializer.Serialize(Config(),JsonOptions));
-            File.Move(temp,_configPath,true);
-        }
-        public bool RegisterRecipe(string id,string name,ModBlock output,int yield,params ModIngredient[] costs)=>
-            owner.RegisterRecipe(plugin,id,name,output,yield,costs);
-        private Dictionary<string,string> Config()
-        {
-            if(_config!=null)return _config;
-            try{_config=File.Exists(_configPath)?JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(_configPath),JsonOptions)??new():new();}
-            catch(Exception error){Console.Error.WriteLine($"[Mods] Invalid config for {mod.Id}: {error.Message}");_config=new();}
-            return _config;
-        }
+        internal readonly string Id = id, TypeName = typeName, Version = version, OwnerKey = id + "/" + typeName;
+        internal IOpenBlockPlugin? Plugin;
+        internal bool Enabled = true, Starting, Unloading;
+        internal ModObjective? Objective;
+    }
+
+    private sealed record ModCandidate(string Id,string Assembly,string Version,string ConfigPath)
+    {
+        internal Dictionary<string,string>? Settings;
+    }
+
+    private sealed class ModManifest
+    {
+        public string Id { get; set; } = "";
+        public string Version { get; set; } = "1.0.0";
+        public string GameVersion { get; set; } = "*";
+        public int ApiVersion { get; set; } = 1;
+        public string Assembly { get; set; } = "";
+        public bool Enabled { get; set; } = true;
     }
 
     private sealed class PluginLoadContext:AssemblyLoadContext

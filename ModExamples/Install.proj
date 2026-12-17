@@ -1,0 +1,15 @@
+<Project DefaultTargets="Build">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)'==''">Release</Configuration>
+  </PropertyGroup>
+  <ItemGroup>
+    <Example Include="HelloMod/HelloMod.csproj;TrailGuild/TrailGuild.csproj"/>
+    <Example Include="FieldNotes/FieldNotes.csproj" Condition="'$(WithNotes)'=='true'"/>
+  </ItemGroup>
+  <Target Name="Restore">
+    <MSBuild Projects="@(Example)" Targets="Restore" Properties="Configuration=$(Configuration);InstallMod=true"/>
+  </Target>
+  <Target Name="Build">
+    <MSBuild Projects="@(Example)" Targets="Build" Properties="Configuration=$(Configuration);InstallMod=true"/>
+  </Target>
+</Project>

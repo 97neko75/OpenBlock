@@ -5,7 +5,7 @@ namespace OpenBlock.Graphics.Vulkan;
 
 internal sealed unsafe partial class VulkanVoxelRenderer
 {
-    private const int HudCapacity = 65536;
+    private const int HudCapacity = 131072;
     private static Vector3 Rgb(int hex) =>
         new Vector3(hex >> 16, (hex >> 8) & 255, hex & 255) / 255f;
 
@@ -14,7 +14,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         Muted = Rgb(0xa7bfca), Steel = Rgb(0x243b4c), Active = Rgb(0x165047);
 
     // Each column stores seven pixels, starting at the top.
-    private const string Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-=/[]:";
+    private const string Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-=/[]:<>._!?";
     private static readonly byte[][] Font =
     [
         [62,81,73,69,62],[0,66,127,64,0],[98,81,73,73,70],[34,65,73,73,54],
@@ -28,7 +28,8 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         [63,64,64,64,63],[31,32,64,32,31],[63,64,56,64,63],[99,20,8,20,99],
         [3,4,120,4,3],[97,81,73,69,67],[8,8,62,8,8],[8,8,8,8,8],
         [20,20,20,20,20],[96,16,8,4,3],[0,127,65,65,0],[0,65,65,127,0],
-        [0,0,36,0,0]
+        [0,0,36,0,0],[8,20,34,65,0],[0,65,34,20,8],[0,96,96,0,0],
+        [64,64,64,64,64],[0,0,95,0,0],[2,1,81,9,6]
     ];
 
     private readonly record struct Region(int X, int Y, int W, int H)
@@ -40,7 +41,9 @@ internal sealed unsafe partial class VulkanVoxelRenderer
     private void BuildHud()
     {
         _overlayVertices.Clear();
-        if (_survey != null) DrawSurvey();
+        if (_guide) DrawGuide();
+        else if (_consoleOpen) DrawCommands();
+        else if (_survey != null) DrawSurvey();
         else if (_packOpen) DrawBackpack();
         else if (!_hideHud) DrawGameHud();
         if (_overlayVertices.Count > HudCapacity) throw new InvalidOperationException("HUD too large.");
@@ -146,6 +149,17 @@ internal sealed unsafe partial class VulkanVoxelRenderer
             Box(x,z,8,8,Amber);
             Box(x+2,z+2,4,4,Deep);
         }
+        int stacks = 0;
+        Vector3 violet = Rgb(0xd4a6ff);
+        foreach (var item in _world.Drops)
+        {
+            int dx=(int)MathF.Floor(item.X)-_mapX, dz=(int)MathF.Floor(item.Z)-_mapZ;
+            if ((uint)dx>=MapWidth || (uint)dz>=MapWidth) continue;
+            int x=Chart.X+dx*CellPixels, z=Chart.Y+dz*CellPixels;
+            Tile(new(x-1,z-1,10,10),Deep,1,4);
+            Tile(new(x+1,z+1,6,6),violet,1,2);
+            stacks++;
+        }
         Label("FIELD MAP",744,106,Paper,3);
         Label("65 X 65    NORTH UP",744,145,Muted);
         Box(744,178,336,1,Steel);
@@ -165,7 +179,8 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         Label("LEFT CLICK   SET PIN",744,488,Coral);
         Label("RIGHT CLICK  CLEAR PIN",744,518,Paper);
         Label("M / ESC      RETURN",744,548,Paper);
-        Label(_notice ?? "SQUARE  STORED GOODS",744,597,Muted);
+        Label("SQUARE  STORED GOODS",744,582,Amber);
+        Label($"DOT     DROPPED STACKS {stacks}",744,605,violet);
     }
 
     private void DrawGameHud()
@@ -184,13 +199,15 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         Box(639,359,2,2,Mint);
         Tile(new(22,22,263,40),Ink,.89f);
         Box(37,38,8,8,Mint);
-        Label(_isFlying ? "Fly" : "Walk",55,35,Paper);
+        Label(_isFlying ? "Fly" : _careful ? "Edge" : "Walk",55,35,_careful && !_isFlying ? Amber : Paper);
         Box(118,32,1,20,Muted,.5f);
         Tile(new(134,29,26,26),Steel,1,4);
         Label("E",142,35,Mint);
         Label("Backpack",172,35,Paper);
-        Tile(new(22,69,173,32),Ink,.89f);
-        Label("M MAP   Q ORE",32,78,Muted);
+        Tile(new(22,69,320,32),Ink,.89f);
+        Label("M MAP  Q ORE  / CMD  F2",32,78,Muted);
+        DrawObjectives();
+        DrawStatus();
         var clock = _world.Clock;
         string time = $"DAY {clock.DayNumber}   {clock.Minute / 60:D2}:{clock.Minute % 60:D2}";
         int left = 1258 - time.Length * 12 - 60;
@@ -230,7 +247,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer
             Tile(new(480,533,320,30),Ink,.88f);
             Label("R  MARK LIGHT    T  REST",497,541,Amber);
         }
-        string? caption = _notice ?? (bag.SelectedCount > 0 ? SelectedBlock.ToString() : null);
+        string? caption = _notice ?? (bag.SelectedCount > 0 ? BlockCatalog.Get(SelectedBlock).Name : null);
         if (caption != null)
         {
             int half = caption.Length*6+17;

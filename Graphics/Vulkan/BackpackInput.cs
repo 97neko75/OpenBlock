@@ -12,6 +12,11 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         Close = new(1116, 89, 68, 34), Sort = new(501, 89, 96, 36), Stow = new(608, 89, 130, 36),
         PrevRecipe = new(1030,89,34,34), NextRecipe = new(1072,89,34,34);
     private int RecipePageStart=>Math.Clamp(_recipe,0,Recipe.Book.Count-1)/RecipesPerPage*RecipesPerPage;
+    private void TurnPage(int direction)
+    {
+        int next = RecipePageStart + direction * RecipesPerPage;
+        if ((uint)next < Recipe.Book.Count) ChooseRecipe(next);
+    }
     private static bool IsSlot(int id) => (uint)id < PlayerInventory.SlotCount;
     private static Region SlotRect(int i)
     {
@@ -40,6 +45,8 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         }
         else
         {
+            if (GridTab.Contains(point)) return GridTabId;
+            if (_gridOpen) return GridHit(point);
             int count=Math.Min(RecipesPerPage,Recipe.Book.Count-RecipePageStart);
             for(int i=0;i<count;i++)if(RecipeRect(i).Contains(point))return FirstRecipe+i;
             if(PrevRecipe.Contains(point))return PrevRecipeId;
@@ -65,6 +72,7 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         {
             EndPackGesture();
             _crate = null;
+            _gridOpen = false;
             CaptureCursor();
         }
         Notify(null);
@@ -130,6 +138,8 @@ internal sealed unsafe partial class VulkanVoxelRenderer
         int id = _hover;
         bool right = button == MouseButton.Right;
         if (_crate != null) { StorageClick(id,right); return; }
+        if (id == GridTabId) { ToggleGrid(); return; }
+        if (_gridOpen) { GridClick(id,right); return; }
         bool gather = !right && id == _lastPickup && Environment.TickCount64 - _pickupTime <= 320;
         _lastPickup = -1;
         if (!IsSlot(id))
@@ -144,8 +154,8 @@ internal sealed unsafe partial class VulkanVoxelRenderer
                 else bag.StowHotbar();
                 InventoryChanged(id == StowId && HasHotbarItems() ? "BACKPACK FULL" : null);
             }
-            else if (id == PrevRecipeId) ChooseRecipe(Math.Max(0,RecipePageStart-RecipesPerPage));
-            else if (id == NextRecipeId) ChooseRecipe(Math.Min(Recipe.Book.Count-1,RecipePageStart+RecipesPerPage));
+            else if (id == PrevRecipeId) TurnPage(-1);
+            else if (id == NextRecipeId) TurnPage(1);
             else if (id >= FirstRecipe) ChooseRecipe(RecipePageStart+id-FirstRecipe);
             return;
         }

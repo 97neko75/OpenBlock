@@ -13,7 +13,11 @@ internal sealed unsafe partial class VulkanVoxelRenderer
 
     private void AdvanceExploration(double elapsed)
     {
-        _world.Clock.Advance(elapsed);
+        if (_world.Connection != null) return;
+        var sim=_world.Simulation;
+        sim.Advance(elapsed,_cameraPosition,_isFlying,WouldIntersectPlayer);
+        var edits=sim.Drain();
+        if (edits.Length>0) RefreshBatch(edits);
         UpdatePlants(elapsed);
         _dirty = true;
         _echoSeconds -= elapsed;
